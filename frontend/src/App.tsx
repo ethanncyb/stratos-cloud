@@ -52,6 +52,9 @@ const DEFAULT_BRANDING: PlatformSettings = {
   supportEmail: 'cloud-ops@company.internal',
   maintenanceBanner: '',
   sessionTimeoutHours: 12,
+  allowLocalLogin: true,
+  allowLocalSignup: true,
+  authentikEnabled: true,
   updatedAt: '',
   updatedBy: 'system',
 }
@@ -215,6 +218,18 @@ export default function App() {
           setRoute('overview')
           toast(`Signed in to ${branding.platformTitle}`)
         }}
+        onLocalLogin={async (email, password) => {
+          await api.localLogin(email, password)
+          await loadBootstrap()
+          setRoute('overview')
+          toast(`Signed in to ${branding.platformTitle}`)
+        }}
+        onSignup={async (payload) => {
+          await api.signup(payload)
+          await loadBootstrap()
+          setRoute('overview')
+          toast(`Account created — welcome to ${branding.platformTitle}`)
+        }}
       />
     )
   }
@@ -252,6 +267,13 @@ export default function App() {
     setData(null)
     setSelectedVMId(null)
     setRoute('overview')
+    try {
+      const h = await api.health()
+      setHealth(h)
+      if (h.branding) setBranding(h.branding)
+    } catch {
+      // ignore transient error
+    }
   }
 
   const allCmdItems = [

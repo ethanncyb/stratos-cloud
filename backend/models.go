@@ -10,8 +10,24 @@ type PlatformSettings struct {
 	SupportEmail        string `json:"supportEmail"`
 	MaintenanceBanner   string `json:"maintenanceBanner"`
 	SessionTimeoutHours int    `json:"sessionTimeoutHours"`
+	AllowLocalLogin     bool   `json:"allowLocalLogin"`
+	AllowLocalSignup    bool   `json:"allowLocalSignup"`
+	AuthentikEnabled    bool   `json:"authentikEnabled"`
 	UpdatedAt           string `json:"updatedAt"`
 	UpdatedBy           string `json:"updatedBy"`
+}
+
+type LocalUser struct {
+	ID           string   `json:"id"`
+	Email        string   `json:"email"`
+	Name         string   `json:"name"`
+	PasswordHash string   `json:"-"` // never expose hash in API responses
+	Role         string   `json:"role"`
+	TenantIDs    []string `json:"tenantIds"`
+	AuthProvider string   `json:"authProvider"` // "local" | "authentik"
+	Status       string   `json:"status"`       // "active" | "disabled"
+	CreatedAt    string   `json:"createdAt"`
+	LastLoginAt  string   `json:"lastLoginAt"`
 }
 
 type ResourceQuota struct {
@@ -301,6 +317,7 @@ type UserSession struct {
 
 type StateData struct {
 	Settings      PlatformSettings `json:"settings"`
+	Users         []LocalUser      `json:"users"`
 	Tenants       []Tenant         `json:"tenants"`
 	Clusters      []Cluster        `json:"clusters"`
 	VMs           []VM             `json:"vms"`

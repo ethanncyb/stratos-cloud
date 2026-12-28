@@ -200,6 +200,49 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, isSuperAdm
               </div>
             </div>
 
+            <div
+              style={{
+                border: '1px solid var(--border-subtle)',
+                padding: '12px 14px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                background: 'var(--bg-elevated)',
+              }}
+            >
+              <div className="eyebrow">AUTHENTICATION &amp; REGISTRATION OPTIONS</div>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: isSuperAdmin ? 'pointer' : 'default', fontSize: 12.5, color: 'var(--text-primary)' }}>
+                <input
+                  id="settings-allow-local-login"
+                  type="checkbox"
+                  checked={form.allowLocalLogin !== false}
+                  onChange={(e) => setForm({ ...form, allowLocalLogin: e.target.checked })}
+                  disabled={!isSuperAdmin}
+                />
+                <span>Allow local email &amp; password sign-in (bcrypt hashed in SQLite)</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: isSuperAdmin ? 'pointer' : 'default', fontSize: 12.5, color: 'var(--text-primary)' }}>
+                <input
+                  id="settings-allow-local-signup"
+                  type="checkbox"
+                  checked={form.allowLocalSignup !== false}
+                  onChange={(e) => setForm({ ...form, allowLocalSignup: e.target.checked })}
+                  disabled={!isSuperAdmin}
+                />
+                <span>Allow self-service account signup (auto-provisions isolated project + starter VPC)</span>
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: isSuperAdmin ? 'pointer' : 'default', fontSize: 12.5, color: 'var(--text-primary)' }}>
+                <input
+                  id="settings-authentik-enabled"
+                  type="checkbox"
+                  checked={form.authentikEnabled !== false}
+                  onChange={(e) => setForm({ ...form, authentikEnabled: e.target.checked })}
+                  disabled={!isSuperAdmin}
+                />
+                <span>Enable Authentik OIDC SSO login button</span>
+              </label>
+            </div>
+
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 8 }}>
               <span className="mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
                 Persisted in SQLite database · Last updated by {settings.updatedBy || 'system'}

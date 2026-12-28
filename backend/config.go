@@ -25,9 +25,11 @@ type Config struct {
 	ProxmoxTLSSkipVerify bool
 	ProxmoxClusterName   string
 
-	// Authentik OIDC configuration
+	// Authentik OIDC & local auth configuration
 	AuthMode               string // "demo" or "oidc"
 	AuthAllowDemoFallback  bool
+	AuthAllowLocalLogin    bool
+	AuthAllowSignup        bool
 	AuthentikIssuerURL     string
 	AuthentikClientID      string
 	AuthentikClientSecret  string
@@ -94,6 +96,8 @@ func LoadConfig() Config {
 		ProxmoxClusterName:     envOr("PROXMOX_CLUSTER_NAME", "us-west-1"),
 		AuthMode:               authMode,
 		AuthAllowDemoFallback:  envBool("AUTH_ALLOW_DEMO_FALLBACK", true),
+		AuthAllowLocalLogin:    envBool("AUTH_ALLOW_LOCAL_LOGIN", true),
+		AuthAllowSignup:        envBool("AUTH_ALLOW_SIGNUP", true),
 		AuthentikIssuerURL:     strings.TrimRight(envOr("AUTHENTIK_ISSUER_URL", "https://sso.cloud.internal/application/o/stratos-cloud"), "/"),
 		AuthentikClientID:      envOr("AUTHENTIK_CLIENT_ID", "stratos-cloud-console"),
 		AuthentikClientSecret:  envOr("AUTHENTIK_CLIENT_SECRET", ""),

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +23,41 @@ type Server struct {
 	store *Store
 	auth  *AuthManager
 	pve   *ProxmoxClient
+	relay *ConsoleRelay
+}
+
+func (s *Server) isLiveProxmox() bool {
+	return s.cfg.ProxmoxMode == "live" && s.cfg.ProxmoxTokenSecret != ""
+}
+
+// verifyLivePoolLocked enforces live Proxmox resource pool containment before
+// executing any VM lifecycle mutation (defense-in-depth beyond DB tenant checks).
+func (s *Server) verifyLivePoolLocked(w http.ResponseWriter, r *http.Request, sess *UserSession, vm *VM) bool {
+	if !s.isLiveProxmox() {
+		return true
+	}
+	tenant := s.findTenantLocked(vm.TenantID)
+	if tenant == nil || tenant.ProxmoxPool == "" {
+		writeError(w, http.StatusForbidden, "Project has no assigned Proxmox resource pool")
+		return false
+	}
+	inPool, err := s.pve.VerifyPoolContainsVM(tenant.ProxmoxPool, vm.VMID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to verify pool membership: %v", err))
+		return false
+	}
+	if !inPool {
+		s.store.AddAudit(AuditEvent{
+			TenantID: vm.TenantID, ActorEmail: sess.Email, ActorSub: sess.Sub, Role: sess.Role,
+			Action: "vm.pool.denied", ResourceType: "vm", ResourceID: vm.ID, ResourceName: vm.Name,
+			SourceIP: clientIP(r), Result: "denied",
+			Detail: fmt.Sprintf("Live pool check failed: VMID %d not in pool %s", vm.VMID, tenant.ProxmoxPool),
+		})
+		_ = s.store.saveLocked()
+		writeError(w, http.StatusForbidden, "Access denied: VM is not a member of your project pool")
+		return false
+	}
+	return true
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -226,6 +262,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"proxmoxMode":           s.cfg.ProxmoxMode,
 		"authMode":              s.cfg.AuthMode,
 		"authAllowDemoFallback": s.cfg.AuthAllowDemoFallback,
+		"allowLocalLogin":       s.cfg.AuthAllowLocalLogin && st.AllowLocalLogin,
+		"allowLocalSignup":      s.cfg.AuthAllowSignup && st.AllowLocalSignup,
+		"authentikEnabled":      st.AuthentikEnabled,
 		"authentikIssuer":       s.cfg.AuthentikIssuerURL,
 		"authentikClientId":     s.cfg.AuthentikClientID,
 		"authentikRedirectUri":  s.cfg.AuthentikRedirectURI,
@@ -293,6 +332,13 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request, se
 }
 
 func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
+	s.store.mu.RLock()
+	authentikEnabled := s.store.data.Settings.AuthentikEnabled
+	s.store.mu.RUnlock()
+	if !authentikEnabled {
+		writeError(w, http.StatusForbidden, "Authentik SSO is currently disabled by administrator")
+		return
+	}
 	if s.cfg.AuthMode != "oidc" {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"mode":    "demo",
@@ -413,6 +459,239 @@ func (s *Server) handleDemoLogin(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.auth.ClearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func slugify(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	var b strings.Builder
+	lastDash := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && b.Len() > 0 {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func (s *Server) handleSignup(w http.ResponseWriter, r *http.Request) {
+	s.store.mu.RLock()
+	signupAllowed := s.cfg.AuthAllowSignup && s.store.data.Settings.AllowLocalSignup
+	ttl := s.store.data.Settings.SessionTimeoutHours
+	s.store.mu.RUnlock()
+	if !signupAllowed {
+		writeError(w, http.StatusForbidden, "Self-service signup is currently disabled by administrator")
+		return
+	}
+
+	var req struct {
+		Name        string `json:"name"`
+		Email       string `json:"email"`
+		Password    string `json:"password"`
+		ProjectName string `json:"projectName"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid signup payload")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.Email = strings.ToLower(strings.TrimSpace(req.Email))
+	req.ProjectName = strings.TrimSpace(req.ProjectName)
+
+	if len(req.Name) < 2 || len(req.Name) > 80 {
+		writeError(w, http.StatusBadRequest, "Name must be 2–80 characters")
+		return
+	}
+	if !strings.Contains(req.Email, "@") || !strings.Contains(req.Email, ".") {
+		writeError(w, http.StatusBadRequest, "Please enter a valid email address")
+		return
+	}
+	if len(req.Password) < 10 {
+		writeError(w, http.StatusBadRequest, "Password must be at least 10 characters")
+		return
+	}
+	if req.ProjectName == "" {
+		req.ProjectName = req.Name + " Workspace"
+	}
+
+	hash, err := HashPassword(req.Password)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to hash password")
+		return
+	}
+
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
+	for _, u := range s.store.data.Users {
+		if strings.EqualFold(u.Email, req.Email) {
+			writeError(w, http.StatusConflict, "An account with that email already exists")
+			return
+		}
+	}
+
+	baseSlug := slugify(req.ProjectName)
+	if baseSlug == "" {
+		baseSlug = "workspace"
+	}
+	slug := baseSlug
+	suffix := 1
+	for s.findTenantLocked("ten-"+slug) != nil {
+		suffix++
+		slug = fmt.Sprintf("%s-%d", baseSlug, suffix)
+	}
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	tenantID := "ten-" + slug
+	poolName := "pool-" + slug
+
+	if s.isLiveProxmox() {
+		if err := s.pve.EnsurePool(poolName, req.ProjectName); err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to provision Proxmox pool: %v", err))
+			return
+		}
+	}
+
+	// Create an isolated starter project strictly scoped to this user
+	tenant := Tenant{
+		ID:             tenantID,
+		Name:           req.ProjectName,
+		Slug:           slug,
+		Description:    "Self-service workspace created on signup.",
+		ProxmoxPool:    poolName,
+		AuthentikGroup: "cloud-" + slug + "-admins",
+		Region:         "us-west-1",
+		Status:         "active",
+		Quota:          ResourceQuota{VCPU: 16, MemoryGiB: 64, StorageGiB: 1000, VMs: 6, VPCs: 2},
+		Members: []TenantMember{
+			{Email: req.Email, Name: req.Name, Role: "tenant_admin", Source: "local", LastLoginAt: nowStr},
+		},
+		CreatedAt: nowStr,
+	}
+	s.store.data.Tenants = append(s.store.data.Tenants, tenant)
+
+	userID := fmt.Sprintf("usr-%d", time.Now().UnixNano())
+	user := LocalUser{
+		ID:           userID,
+		Email:        req.Email,
+		Name:         req.Name,
+		PasswordHash: hash,
+		Role:         "tenant_admin",
+		TenantIDs:    []string{tenantID},
+		AuthProvider: "local",
+		Status:       "active",
+		CreatedAt:    nowStr,
+		LastLoginAt:  nowStr,
+	}
+	s.store.data.Users = append(s.store.data.Users, user)
+
+	// Give the new tenant an isolated starter VPC so they can launch VMs right away
+	clusterID := "cls-primary"
+	if len(s.store.data.Clusters) > 0 {
+		clusterID = s.store.data.Clusters[0].ID
+	}
+	vlanTag := 200 + (len(s.store.data.Networks) % 50)
+	s.store.data.Networks = append([]VPCNetwork{{
+		ID: fmt.Sprintf("vpc-%s", slug), Name: slug + "-default-vpc", TenantID: tenantID,
+		ClusterID: clusterID, Zone: "vxlan-priv", VNet: fmt.Sprintf("vn%05d", vlanTag),
+		Type: "vxlan", CIDR: fmt.Sprintf("10.%d.0.0/24", vlanTag), Gateway: fmt.Sprintf("10.%d.0.1", vlanTag),
+		VLANTag: vlanTag, DHCPEnabled: true, DNSServers: []string{"1.1.1.1"}, Status: "active", CreatedAt: nowStr,
+	}}, s.store.data.Networks...)
+
+	s.store.AddAudit(AuditEvent{
+		TenantID: tenantID, ActorEmail: req.Email, ActorSub: userID, Role: "tenant_admin",
+		Action: "auth.local.signup", ResourceType: "user", ResourceID: userID, ResourceName: req.Email,
+		SourceIP: clientIP(r), Result: "success",
+		Detail: fmt.Sprintf("Created isolated project '%s' (%s)", tenant.Name, poolName),
+	})
+	if !s.saveOrError(w) {
+		return
+	}
+
+	sess, err := s.auth.CreateSession(UserSession{
+		Sub: userID, Email: user.Email, Name: user.Name, Role: user.Role,
+		TenantIDs: user.TenantIDs, ActiveTenantID: tenantID, AuthProvider: "local",
+		Groups: []string{tenant.AuthentikGroup},
+	}, ttl)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to create session")
+		return
+	}
+	s.auth.SetSessionCookie(w, sess, ttl)
+	writeJSON(w, http.StatusCreated, map[string]any{"user": sess, "tenant": tenant})
+}
+
+func (s *Server) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
+	s.store.mu.RLock()
+	loginAllowed := s.cfg.AuthAllowLocalLogin && s.store.data.Settings.AllowLocalLogin
+	ttl := s.store.data.Settings.SessionTimeoutHours
+	s.store.mu.RUnlock()
+	if !loginAllowed {
+		writeError(w, http.StatusForbidden, "Local email/password login is disabled; please use Authentik SSO")
+		return
+	}
+
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := decodeBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid login payload")
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+
+	s.store.mu.Lock()
+	var matched *LocalUser
+	for i := range s.store.data.Users {
+		if strings.EqualFold(s.store.data.Users[i].Email, email) {
+			matched = &s.store.data.Users[i]
+			break
+		}
+	}
+	if matched == nil || matched.Status != "active" || !VerifyPassword(matched.PasswordHash, req.Password) {
+		s.store.mu.Unlock()
+		writeError(w, http.StatusUnauthorized, "Invalid email or password")
+		return
+	}
+	if len(matched.TenantIDs) == 0 {
+		s.store.mu.Unlock()
+		writeError(w, http.StatusForbidden, "No project is assigned to this account")
+		return
+	}
+	matched.LastLoginAt = time.Now().UTC().Format(time.RFC3339)
+	activeTenant := matched.TenantIDs[0]
+	uCopy := *matched
+	s.store.AddAudit(AuditEvent{
+		TenantID: activeTenant, ActorEmail: uCopy.Email, ActorSub: uCopy.ID, Role: uCopy.Role,
+		Action: "auth.local.login", ResourceType: "session", ResourceID: uCopy.ID, ResourceName: "Local Account Login",
+		SourceIP: clientIP(r), Result: "success", Detail: "Authenticated via local bcrypt credentials",
+	})
+	_ = s.store.saveLocked()
+	s.store.mu.Unlock()
+
+	sess, err := s.auth.CreateSession(UserSession{
+		Sub: uCopy.ID, Email: uCopy.Email, Name: uCopy.Name, Role: uCopy.Role,
+		TenantIDs: uCopy.TenantIDs, ActiveTenantID: activeTenant, AuthProvider: "local",
+	}, ttl)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to create session")
+		return
+	}
+	s.auth.SetSessionCookie(w, sess, ttl)
+	writeJSON(w, http.StatusOK, map[string]any{"user": sess})
+}
+
+func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request, sess *UserSession) {
+	if sess.Role != "super_admin" {
+		writeError(w, http.StatusForbidden, "Super admin required")
+		return
+	}
+	s.store.mu.RLock()
+	users := append([]LocalUser(nil), s.store.data.Users...)
+	s.store.mu.RUnlock()
+	writeJSON(w, http.StatusOK, map[string]any{"users": users})
 }
 
 func (s *Server) handleSwitchTenant(w http.ResponseWriter, r *http.Request, sess *UserSession) {
@@ -627,7 +906,29 @@ func (s *Server) handleCreateVM(w http.ResponseWriter, r *http.Request, sess *Us
 	}
 
 	vmid := s.store.data.NextVMID
-	s.store.data.NextVMID++
+	var upid string
+	if s.isLiveProxmox() {
+		if err := s.pve.EnsurePool(tenant.ProxmoxPool, tenant.Name); err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to ensure Proxmox pool: %v", err))
+			return
+		}
+		if nextID, err := s.pve.GetNextVMID(); err == nil && nextID > 0 {
+			vmid = nextID
+		}
+		liveUPID, err := s.pve.CreateVM(req.Node, vmid, req.Name, tenant.ProxmoxPool, req.VCPU, req.MemoryGiB, req.DiskGiB, req.Storage, bridge)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox VM create failed: %v", err))
+			return
+		}
+		upid = liveUPID
+	} else {
+		upid = makeUPID(req.Node, "qmcreate", vmid)
+	}
+	if vmid >= s.store.data.NextVMID {
+		s.store.data.NextVMID = vmid + 1
+	} else {
+		s.store.data.NextVMID++
+	}
 	ipAddr := fmt.Sprintf("%s.%d", cidrPrefix, 20+(vmid%200))
 	mac := fmt.Sprintf("BC:24:11:%02X:%02X:%02X", (vmid>>8)&0xff, vmid&0xff, 0x42)
 	haState := "disabled"
@@ -652,7 +953,6 @@ func (s *Server) handleCreateVM(w http.ResponseWriter, r *http.Request, sess *Us
 	}
 
 	s.store.data.VMs = append([]VM{vm}, s.store.data.VMs...)
-	upid := makeUPID(vm.Node, "qmcreate", vm.VMID)
 	s.store.AddTask(TaskRecord{
 		UPID: upid, TenantID: tenant.ID, ClusterID: vm.ClusterID, Node: vm.Node,
 		VMID: vm.ID, VMName: vm.Name, Action: "vm.create", Status: "ok", Progress: 100,
@@ -714,7 +1014,10 @@ func (s *Server) handleVMPower(w http.ResponseWriter, r *http.Request, sess *Use
 	}
 
 	var upid string
-	if s.cfg.ProxmoxMode == "live" && s.cfg.ProxmoxTokenSecret != "" {
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
 		liveUPID, err := s.pve.VMPowerAction(vm.Node, vm.VMID, req.Action)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
@@ -790,10 +1093,38 @@ func (s *Server) handleCloneVM(w http.ResponseWriter, r *http.Request, sess *Use
 	}
 
 	newID := s.store.data.NextVMID
-	s.store.data.NextVMID++
 	cloneName := strings.TrimSpace(req.Name)
 	if cloneName == "" {
 		cloneName = fmt.Sprintf("%s-clone-%d", src.Name, newID)
+	}
+	var upid string
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, src) {
+			return
+		}
+		if nextID, err := s.pve.GetNextVMID(); err == nil && nextID > 0 {
+			newID = nextID
+			if strings.TrimSpace(req.Name) == "" {
+				cloneName = fmt.Sprintf("%s-clone-%d", src.Name, newID)
+			}
+		}
+		pool := ""
+		if t := s.findTenantLocked(src.TenantID); t != nil {
+			pool = t.ProxmoxPool
+		}
+		liveUPID, err := s.pve.CloneVM(src.Node, src.VMID, newID, cloneName, pool)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		upid = liveUPID
+	} else {
+		upid = makeUPID(src.Node, "qmclone", src.VMID)
+	}
+	if newID >= s.store.data.NextVMID {
+		s.store.data.NextVMID = newID + 1
+	} else {
+		s.store.data.NextVMID++
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	cp := *src
@@ -819,7 +1150,6 @@ func (s *Server) handleCloneVM(w http.ResponseWriter, r *http.Request, sess *Use
 	cp.RRDSeries = makeSeries(0, 0, 0, 0, 0, false)
 
 	s.store.data.VMs = append([]VM{cp}, s.store.data.VMs...)
-	upid := makeUPID(cp.Node, "qmclone", src.VMID)
 	s.store.AddTask(TaskRecord{
 		UPID: upid, TenantID: cp.TenantID, ClusterID: cp.ClusterID, Node: cp.Node,
 		VMID: cp.ID, VMName: cp.Name, Action: "vm.clone", Status: "ok", Progress: 100,
@@ -860,9 +1190,22 @@ func (s *Server) handleMigrateVM(w http.ResponseWriter, r *http.Request, sess *U
 	}
 	target := strings.TrimSpace(req.TargetNode)
 	oldNode := vm.Node
+	var upid string
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
+		liveUPID, err := s.pve.MigrateVM(oldNode, vm.VMID, target, vm.Status == "running")
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		upid = liveUPID
+	} else {
+		upid = makeUPID(oldNode, "qmigrate", vm.VMID)
+	}
 	vm.Node = target
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-	upid := makeUPID(oldNode, "qmigrate", vm.VMID)
 	s.store.AddTask(TaskRecord{
 		UPID: upid, TenantID: vm.TenantID, ClusterID: vm.ClusterID, Node: vm.Node,
 		VMID: vm.ID, VMName: vm.Name, Action: "vm.migrate", Status: "ok", Progress: 100,
@@ -925,8 +1268,21 @@ func (s *Server) handleDeleteVM(w http.ResponseWriter, r *http.Request, sess *Us
 		writeError(w, http.StatusForbidden, "Admin permission required to delete instances")
 		return
 	}
+	var upid string
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
+		liveUPID, err := s.pve.DeleteVM(vm.Node, vm.VMID)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox VM delete failed: %v", err))
+			return
+		}
+		upid = liveUPID
+	} else {
+		upid = makeUPID(vm.Node, "qmdestroy", vm.VMID)
+	}
 	name, tenantID := vm.Name, vm.TenantID
-	upid := makeUPID(vm.Node, "qmdestroy", vm.VMID)
 	s.store.data.VMs = append(s.store.data.VMs[:idx], s.store.data.VMs[idx+1:]...)
 	s.store.AddAudit(AuditEvent{
 		TenantID: tenantID, ActorEmail: sess.Email, ActorSub: sess.Sub, Role: sess.Role,
@@ -961,14 +1317,28 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request, se
 		writeError(w, http.StatusForbidden, "Permission denied")
 		return
 	}
+	snapName := strings.TrimSpace(req.Name)
+	var upid string
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
+		liveUPID, err := s.pve.CreateSnapshot(vm.Node, vm.VMID, snapName, req.Description, req.IncludeRAM)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox snapshot create failed: %v", err))
+			return
+		}
+		upid = liveUPID
+	} else {
+		upid = makeUPID(vm.Node, "qmsnapshot", vm.VMID)
+	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 	snap := VMSnapshot{
-		ID: fmt.Sprintf("snp-%d", time.Now().UnixNano()), Name: strings.TrimSpace(req.Name),
+		ID: fmt.Sprintf("snp-%d", time.Now().UnixNano()), Name: snapName,
 		Description: req.Description, IncludeRAM: req.IncludeRAM, SizeGiB: round1(float64(vm.MemoryGiB)*0.3 + 4.2),
 		CreatedAt: nowStr, CreatedBy: sess.Email,
 	}
 	vm.Snapshots = append([]VMSnapshot{snap}, vm.Snapshots...)
-	upid := makeUPID(vm.Node, "qmsnapshot", vm.VMID)
 	s.store.AddTask(TaskRecord{
 		UPID: upid, TenantID: vm.TenantID, ClusterID: vm.ClusterID, Node: vm.Node,
 		VMID: vm.ID, VMName: vm.Name, Action: "snapshot.create", Status: "ok", Progress: 100,
@@ -1006,8 +1376,21 @@ func (s *Server) handleRollbackSnapshot(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusNotFound, "Snapshot not found")
 		return
 	}
+	var upid string
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
+		liveUPID, err := s.pve.RollbackSnapshot(vm.Node, vm.VMID, snapName)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox snapshot rollback failed: %v", err))
+			return
+		}
+		upid = liveUPID
+	} else {
+		upid = makeUPID(vm.Node, "qmrollback", vm.VMID)
+	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-	upid := makeUPID(vm.Node, "qmrollback", vm.VMID)
 	s.store.AddTask(TaskRecord{
 		UPID: upid, TenantID: vm.TenantID, ClusterID: vm.ClusterID, Node: vm.Node,
 		VMID: vm.ID, VMName: vm.Name, Action: "snapshot.rollback", Status: "ok", Progress: 100,
@@ -1047,6 +1430,15 @@ func (s *Server) handleDeleteSnapshot(w http.ResponseWriter, r *http.Request, se
 		writeError(w, http.StatusNotFound, "Snapshot not found")
 		return
 	}
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
+		if _, err := s.pve.DeleteSnapshot(vm.Node, vm.VMID, removed); err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox snapshot delete failed: %v", err))
+			return
+		}
+	}
 	vm.Snapshots = next
 	s.store.AddAudit(AuditEvent{
 		TenantID: vm.TenantID, ActorEmail: sess.Email, ActorSub: sess.Sub, Role: sess.Role,
@@ -1079,6 +1471,20 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request, sess
 		writeError(w, http.StatusForbidden, "Permission denied")
 		return
 	}
+	var upid string
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
+		liveUPID, err := s.pve.CreateBackup(vm.Node, vm.VMID, req.Storage, req.Mode)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox vzdump failed: %v", err))
+			return
+		}
+		upid = liveUPID
+	} else {
+		upid = makeUPID(vm.Node, "vzdump", vm.VMID)
+	}
 	baseDisk := totalDiskGiB(vm)
 	if baseDisk == 0 {
 		baseDisk = 20
@@ -1095,7 +1501,6 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request, sess
 		Status:    "verified",
 	}
 	vm.Backups = append([]VMBackup{bkp}, vm.Backups...)
-	upid := makeUPID(vm.Node, "vzdump", vm.VMID)
 	s.store.AddTask(TaskRecord{
 		UPID: upid, TenantID: vm.TenantID, ClusterID: vm.ClusterID, Node: vm.Node,
 		VMID: vm.ID, VMName: vm.Name, Action: "backup.create", Status: "ok", Progress: 100,
@@ -1353,28 +1758,62 @@ func (s *Server) handleUpdateVMNetwork(w http.ResponseWriter, r *http.Request, s
 func (s *Server) handleVNCProxy(w http.ResponseWriter, r *http.Request, sess *UserSession) {
 	vmID := r.PathValue("id")
 	s.store.mu.RLock()
-	_, vm := s.findVM(vmID)
+	_, vmPtr := s.findVM(vmID)
+	var vmCopy VM
+	if vmPtr != nil {
+		vmCopy = *vmPtr
+	}
 	s.store.mu.RUnlock()
-	if vm == nil || !s.canAccessTenant(sess, vm.TenantID) {
-		writeError(w, http.StatusForbidden, "Access denied")
+
+	if vmPtr == nil {
+		writeError(w, http.StatusNotFound, "VM not found")
 		return
 	}
+	if !s.canAccessTenant(sess, vmCopy.TenantID) {
+		s.auditConsoleEvent(vmCopy.TenantID, sess, &vmCopy, "vm.console.denied", "denied",
+			"Blocked cross-tenant vncproxy ticket request", clientIP(r))
+		writeError(w, http.StatusForbidden, "Access denied: VM belongs to another project")
+		return
+	}
+
+	ticket, err := s.relay.MintTicket(sess, &vmCopy)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Failed to mint console ticket")
+		return
+	}
+	// Never expose raw Proxmox API tokens or PVE VNC tickets to the browser!
+	// The browser connects only to our authenticated, tenant-checked WebSocket relay.
+	writeJSON(w, http.StatusOK, map[string]any{
+		"mode":      s.cfg.ProxmoxMode,
+		"vmid":      vmCopy.VMID,
+		"node":      vmCopy.Node,
+		"ticket":    ticket.Token,
+		"expiresAt": ticket.ExpiresAt.UTC().Format(time.RFC3339),
+		"wsPath":    fmt.Sprintf("/api/v1/vms/%s/vncws?ticket=%s", vmCopy.ID, url.QueryEscape(ticket.Token)),
+	})
+}
+
+func (s *Server) handleTaskStatus(w http.ResponseWriter, r *http.Request, sess *UserSession) {
+	node := r.PathValue("node")
+	upid := r.PathValue("upid")
 	if s.cfg.ProxmoxMode == "live" && s.cfg.ProxmoxTokenSecret != "" {
-		ticket, err := s.pve.GetVNCProxy(vm.Node, vm.VMID)
+		status, err := s.pve.GetTaskStatus(node, upid)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"mode": "live", "ticket": ticket})
+		writeJSON(w, http.StatusOK, status)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"mode":   "mock",
-		"vmid":   vm.VMID,
-		"node":   vm.Node,
-		"ticket": "PVEVNC:SHORT-LIVED-DEMO-TICKET",
-		"wsPath": fmt.Sprintf("wss://pve:8006/api2/json/nodes/%s/qemu/%d/vncwebsocket", vm.Node, vm.VMID),
-	})
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	for _, t := range s.store.data.Tasks {
+		if t.UPID == upid && s.canAccessTenant(sess, t.TenantID) {
+			writeJSON(w, http.StatusOK, t)
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "Task not found")
 }
 
 func (s *Server) handleCreateNetwork(w http.ResponseWriter, r *http.Request, sess *UserSession) {
@@ -1523,6 +1962,12 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request, sess
 	}
 	req.Status = "active"
 	req.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	if s.isLiveProxmox() {
+		if err := s.pve.EnsurePool(req.ProxmoxPool, req.Name); err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to create Proxmox pool: %v", err))
+			return
+		}
+	}
 
 	s.store.data.Tenants = append(s.store.data.Tenants, req)
 	s.store.AddAudit(AuditEvent{
@@ -1576,11 +2021,15 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/auth/oidc/login", s.handleOIDCLogin)
 	mux.HandleFunc("GET /api/v1/auth/oidc/callback", s.handleOIDCCallback)
+	mux.HandleFunc("POST /api/v1/auth/signup", s.handleSignup)
+	mux.HandleFunc("POST /api/v1/auth/login", s.handleLocalLogin)
 	mux.HandleFunc("POST /api/v1/auth/demo-login", s.handleDemoLogin)
 	mux.HandleFunc("POST /api/v1/auth/logout", s.handleLogout)
 	mux.HandleFunc("POST /api/v1/auth/switch-tenant", s.requireAuth(s.handleSwitchTenant))
+	mux.HandleFunc("GET /api/v1/users", s.requireAuth(s.handleListUsers))
 
 	mux.HandleFunc("GET /api/v1/bootstrap", s.requireAuth(s.handleBootstrap))
+	mux.HandleFunc("GET /api/v1/tasks/{node}/{upid}", s.requireAuth(s.handleTaskStatus))
 	mux.HandleFunc("POST /api/v1/vms", s.requireAuth(s.handleCreateVM))
 	mux.HandleFunc("POST /api/v1/vms/{id}/power", s.requireAuth(s.handleVMPower))
 	mux.HandleFunc("POST /api/v1/vms/{id}/clone", s.requireAuth(s.handleCloneVM))
@@ -1598,6 +2047,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/vms/{id}/backups/{bkpId}/restore", s.requireAuth(s.handleRestoreBackup))
 	mux.HandleFunc("DELETE /api/v1/vms/{id}/backups/{bkpId}", s.requireAuth(s.handleDeleteBackup))
 	mux.HandleFunc("POST /api/v1/vms/{id}/vncproxy", s.requireAuth(s.handleVNCProxy))
+	mux.HandleFunc("GET /api/v1/vms/{id}/vncws", s.requireAuth(s.handleVNCWebSocket))
 
 	mux.HandleFunc("POST /api/v1/networks", s.requireAuth(s.handleCreateNetwork))
 	mux.HandleFunc("POST /api/v1/firewall-rules", s.requireAuth(s.handleCreateFirewallRule))
@@ -1630,7 +2080,8 @@ func main() {
 
 	auth := NewAuthManager(cfg)
 	pve := NewProxmoxClient(cfg)
-	srv := &Server{cfg: cfg, store: store, auth: auth, pve: pve}
+	relay := NewConsoleRelay()
+	srv := &Server{cfg: cfg, store: store, auth: auth, pve: pve, relay: relay}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

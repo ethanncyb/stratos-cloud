@@ -36,7 +36,14 @@ Open `http://localhost:8080`. All data (including **Super Admin branding, upload
 
 ## 3. Configure Proxmox VE (Least-Privilege Wrapper)
 
-Stratos Cloud **never uses `root@pam`**. Run these commands on a Proxmox node to create a dedicated privilege-separated API token scoped to each project's resource pool:
+Stratos Cloud **never uses `root@pam`** and requires **no custom daemon** on your Proxmox hosts (see [`docs/PROXMOX_CONTROL_RESEARCH.md`](docs/PROXMOX_CONTROL_RESEARCH.md)). You can either run the idempotent one-shot bootstrap script [`deploy/pve-bootstrap.sh`](deploy/pve-bootstrap.sh) on one Proxmox node:
+
+```bash
+scp deploy/pve-bootstrap.sh root@pve-node-01:/tmp/
+ssh root@pve-node-01 "bash /tmp/pve-bootstrap.sh pool-prod-core pool-eng-platform pool-analytics-stage"
+```
+
+Or run the equivalent `pveum` commands manually:
 
 ```bash
 # Create least-privilege role (PVE 9 replaces VM.Monitor with VM.GuestAgent.Audit)
@@ -106,19 +113,23 @@ AUTHENTIK_SUPERADMIN_GROUP=cloud-superadmins
 ```
 
 > Tip: You can also copy a ready-to-import **Authentik Blueprint YAML** directly inside the console under **Administration → Identity Provider (SSO)**.
+>
+> **Hybrid Mode (Local Signup + Authentik SSO)**: Set `AUTH_ALLOW_LOCAL_LOGIN=true` and `AUTH_ALLOW_SIGNUP=true` in `.env` (default) to let users register with email/password (bcrypt cost 12) alongside Authentik SSO. Each self-service signup automatically creates an isolated starter project & VPC. Set them to `false` (or toggle them live in **Platform Settings**) to enforce Authentik SSO only.
 
 ---
 
-## 5. Customize Logo & Platform Title (Super Admin)
+## 5. Customize Logo, Title & Auth Options (Super Admin)
 
 1. Sign in as a **Super Admin** (`cloud-superadmins`).
 2. Navigate to **Administration → Platform Settings**.
-3. Upload your custom logo (`PNG`, `SVG`, `JPG`, `WebP` up to 1.5 MB) or paste an HTTPS URL, set your **Platform Title**, **Subtitle**, **Login Headline**, **Support Email**, and optional **Maintenance Banner**.
+3. Upload your custom logo (`PNG`, `JPEG`, `WebP`, or `GIF` up to 1.5 MB — SVG data URLs are blocked for XSS safety) or paste an HTTPS URL, set your **Platform Title**, **Subtitle**, **Login Headline**, **Support Email**, **Session TTL**, **Authentication & Registration Options**, and optional **Maintenance Banner**.
 4. Click **Save Platform Settings** — updates apply instantly to the topbar, browser tab title, and login screen and persist in the database.
 
 ---
 
-## 6. Reverse Proxy (Nginx Example with WebSocket Support for noVNC)
+## 6. Reverse Proxy (Nginx Example with WebSocket Console Relay)
+
+The tenant-isolated noVNC WebSocket relay lives at `/api/v1/vms/{id}/vncws`. It validates session cookies, Origin header (CSWSH guard), tenant RBAC, a single-use 45-second ticket, and live Proxmox pool membership — browsers never receive raw Proxmox API tokens. Ensure your reverse proxy forwards WebSocket upgrades:
 
 ```nginx
 server {

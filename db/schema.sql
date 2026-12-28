@@ -12,8 +12,24 @@ CREATE TABLE IF NOT EXISTS platform_settings (
     support_email TEXT NOT NULL DEFAULT '',
     maintenance_banner TEXT NOT NULL DEFAULT '',
     session_timeout_hours INTEGER NOT NULL DEFAULT 12,
+    allow_local_login INTEGER NOT NULL DEFAULT 1,
+    allow_local_signup INTEGER NOT NULL DEFAULT 1,
+    authentik_enabled INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL,
     updated_by TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    password_hash TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'tenant_admin',
+    tenant_ids_json TEXT NOT NULL DEFAULT '[]',
+    auth_provider TEXT NOT NULL DEFAULT 'local',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    last_login_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS tenants (

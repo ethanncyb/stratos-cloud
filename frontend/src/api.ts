@@ -1,6 +1,7 @@
 import type {
   BootstrapPayload,
   FirewallRule,
+  LocalUser,
   PlatformSettings,
   SSHKey,
   Tenant,
@@ -46,6 +47,9 @@ export const api = {
       proxmoxMode: string
       authMode: string
       authAllowDemoFallback: boolean
+      allowLocalLogin: boolean
+      allowLocalSignup: boolean
+      authentikEnabled: boolean
       authentikIssuer: string
       authentikClientId: string
       authentikRedirectUri: string
@@ -67,6 +71,20 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ persona }),
     }),
+
+  signup: (payload: { name: string; email: string; password: string; projectName: string }) =>
+    req<{ user: UserSession; tenant: Tenant }>('/api/v1/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  localLogin: (email: string, password: string) =>
+    req<{ user: UserSession }>('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    }),
+
+  listUsers: () => req<{ users: LocalUser[] }>('/api/v1/users'),
 
   logout: () => req<{ ok: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
 
@@ -124,7 +142,11 @@ export const api = {
     req<VM>(`/api/v1/vms/${vmId}/backups/${bkpId}`, { method: 'DELETE' }, tenantId),
 
   vncProxy: (vmId: string, tenantId?: string) =>
-    req<{ mode: string; ticket: unknown; wsPath?: string }>(`/api/v1/vms/${vmId}/vncproxy`, { method: 'POST' }, tenantId),
+    req<{ mode: string; vmid: number; node: string; ticket: string; expiresAt: string; wsPath: string }>(
+      `/api/v1/vms/${vmId}/vncproxy`,
+      { method: 'POST' },
+      tenantId
+    ),
 
   createNetwork: (payload: Partial<VPCNetwork>, tenantId?: string) =>
     req<VPCNetwork>('/api/v1/networks', { method: 'POST', body: JSON.stringify(payload) }, tenantId),

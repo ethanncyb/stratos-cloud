@@ -80,6 +80,9 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
   const [consoleMode, setConsoleMode] = useState<'novnc' | 'serial'>('novnc')
   const [screenFlash, setScreenFlash] = useState<string | null>(null)
   const [vncInfo, setVncInfo] = useState<string | null>(null)
+  const [relayState, setRelayState] = useState<'disconnected' | 'connecting' | 'connected' | 'error'>('disconnected')
+  const [relayLog, setRelayLog] = useState<string[]>([])
+  const wsRef = useRef<WebSocket | null>(null)
   const consoleWrapRef = useRef<HTMLDivElement>(null)
 
   // Modal states for Clone / Migrate
@@ -165,9 +168,21 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
     }
   }
 
+  useEffect(() => {
+    return () => {
+      if (wsRef.current) {
+        wsRef.current.close()
+        wsRef.current = null
+      }
+    }
+  }, [vm.id])
+
   const sendKey = async (key: string) => {
     try {
       await api.consoleKey(vm.id, key, vm.tenantId)
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(`key:${key}`)
+      }
       setScreenFlash(`Key sent: ${key.toUpperCase()}`)
       setTimeout(() => setScreenFlash(null), 1200)
       onToast(`Sent ${key.toUpperCase()} to VM console`)
@@ -177,11 +192,48 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
   }
 
   const requestVNC = async () => {
+    if (wsRef.current) {
+      wsRef.current.close()
+      wsRef.current = null
+    }
+    setRelayState('connecting')
+    setRelayLog([])
     try {
       const res = await api.vncProxy(vm.id, vm.tenantId)
-      setVncInfo(`${res.mode.toUpperCase()} ticket ready · ${res.wsPath || 'wss://pve:8006/.../vncwebsocket'}`)
-      onToast('Issued Proxmox noVNC ticket')
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      const wsURL = `${proto}//${window.location.host}${res.wsPath}`
+      setVncInfo(`Ticket minted (expires ${new Date(res.expiresAt).toLocaleTimeString()}) · Opening tenant-isolated relay…`)
+
+      const ws = new WebSocket(wsURL)
+      wsRef.current = ws
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(String(evt.data))
+          if (msg.type === 'connected') {
+            setRelayState('connected')
+            setVncInfo(`RELAY CONNECTED · POOL VERIFIED (${msg.pool || 'assigned'}) · Mode: ${String(msg.mode).toUpperCase()}`)
+            setRelayLog((prev) => [...prev.slice(-5), `[relay] Authenticated as ${msg.actor} -> VM ${msg.vmName} (#${msg.vmid})`])
+            onToast('Connected to tenant-isolated WebSocket relay')
+          } else if (msg.type === 'ack') {
+            setRelayLog((prev) => [...prev.slice(-5), `[relay ${msg.time}] ack: ${msg.echo}`])
+          } else if (msg.type === 'error') {
+            setRelayState('error')
+            setVncInfo(`Relay error: ${msg.message}`)
+          }
+        } catch {
+          setRelayLog((prev) => [...prev.slice(-5), `[binary frame received]`])
+        }
+      }
+      ws.onerror = () => {
+        setRelayState('error')
+        setVncInfo('WebSocket relay connection failed or rejected by tenant policy.')
+      }
+      ws.onclose = () => {
+        setRelayState((prev) => (prev === 'error' ? 'error' : 'disconnected'))
+        if (wsRef.current === ws) wsRef.current = null
+      }
     } catch (e) {
+      setRelayState('error')
       onToast(e instanceof Error ? e.message : 'Failed to issue ticket', 'error')
     }
   }
@@ -314,7 +366,7 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
                     {vm.name} login: <span className="vm-cursor">_</span>
                   </div>
                   <div style={{ marginTop: 18, fontSize: 10.5, color: '#64748b' }}>
-                    Preview framebuffer rendered in simulation mode. Click &ldquo;Live vncproxy Ticket&rdquo; above to bind directly to Proxmox VE noVNC WebSocket when PROXMOX_MODE=live.
+                    Preview framebuffer rendered in simulation mode. Click &ldquo;Connect Console Relay&rdquo; above to connect through the tenant-isolated WebSocket relay (bridges directly to Proxmox VE noVNC when PROXMOX_MODE=live).
                   </div>
                 </>
               )}
@@ -506,8 +558,27 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
             </div>
 
             <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-              <button className="btn btn-sm" onClick={requestVNC}>
-                <RefreshCw size={12} /> Live vncproxy Ticket
+              <span
+                className="tag"
+                style={{
+                  color:
+                    relayState === 'connected'
+                      ? 'var(--status-nominal-fg)'
+                      : relayState === 'error'
+                        ? 'var(--status-abort-fg)'
+                        : 'var(--text-muted)',
+                }}
+              >
+                {relayState === 'connected'
+                  ? '● RELAY LIVE'
+                  : relayState === 'connecting'
+                    ? '● CONNECTING'
+                    : relayState === 'error'
+                      ? '● RELAY ERROR'
+                      : '○ RELAY IDLE'}
+              </span>
+              <button id="btn-connect-relay" className="btn btn-sm" onClick={requestVNC}>
+                <RefreshCw size={12} /> {relayState === 'connected' ? 'Reconnect Relay' : 'Connect Console Relay'}
               </button>
               <button className="btn btn-sm" onClick={handleFullscreen}>
                 <Maximize2 size={12} /> Fullscreen
@@ -516,8 +587,32 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
           </div>
 
           {vncInfo && (
-            <div className="sso-info-card" style={{ marginTop: 0, borderColor: 'rgba(56,189,248,0.35)', color: '#bae6fd' }}>
-              {vncInfo}
+            <div
+              className="sso-info-card"
+              style={{
+                marginTop: 0,
+                borderColor:
+                  relayState === 'connected'
+                    ? 'rgba(34,197,94,0.45)'
+                    : relayState === 'error'
+                      ? 'rgba(239,68,68,0.45)'
+                      : 'rgba(56,189,248,0.4)',
+                color:
+                  relayState === 'connected'
+                    ? 'var(--status-nominal-fg)'
+                    : relayState === 'error'
+                      ? 'var(--status-abort-fg)'
+                      : 'var(--accent-ice)',
+              }}
+            >
+              <div>{vncInfo}</div>
+              {relayLog.length > 0 && (
+                <div style={{ marginTop: 6, fontSize: 10.5, color: 'var(--text-secondary)' }}>
+                  {relayLog.map((line, idx) => (
+                    <div key={idx}>{line}</div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 

@@ -10,8 +10,23 @@ export interface PlatformSettings {
   supportEmail: string
   maintenanceBanner: string
   sessionTimeoutHours: number
+  allowLocalLogin: boolean
+  allowLocalSignup: boolean
+  authentikEnabled: boolean
   updatedAt: string
   updatedBy: string
+}
+
+export interface LocalUser {
+  id: string
+  email: string
+  name: string
+  role: Role
+  tenantIds: string[]
+  authProvider: 'local' | 'authentik'
+  status: string
+  createdAt: string
+  lastLoginAt: string
 }
 
 export interface ResourceQuota {
@@ -304,7 +319,7 @@ export interface UserSession {
   role: Role
   tenantIds: string[]
   activeTenantId: string
-  authProvider: 'authentik' | 'demo'
+  authProvider: 'authentik' | 'local' | 'demo'
   groups: string[]
   expiresAt: number
 }

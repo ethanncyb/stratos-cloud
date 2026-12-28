@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   Plus,
   Layers,
@@ -10,9 +10,10 @@ import {
   Check,
   FileText,
   Database,
+  Users,
 } from 'lucide-react'
-import type { AuditEvent, AuthConfigInfo, Cluster, Tenant } from '../types'
-import { formatRelativeTime, pctColor } from '../api'
+import type { AuditEvent, AuthConfigInfo, Cluster, LocalUser, Tenant } from '../types'
+import { api, formatRelativeTime, pctColor } from '../api'
 import { StatusBadge } from './Icons'
 
 export const TenantsView: React.FC<{
@@ -20,6 +21,11 @@ export const TenantsView: React.FC<{
   isSuperAdmin: boolean
   onCreateTenant: (payload: Partial<Tenant>) => Promise<void>
 }> = ({ tenants, isSuperAdmin, onCreateTenant }) => {
+  const [users, setUsers] = useState<LocalUser[]>([])
+  useEffect(() => {
+    if (!isSuperAdmin) return
+    api.listUsers().then((res) => setUsers(res.users || [])).catch(() => {})
+  }, [isSuperAdmin, tenants.length])
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
@@ -121,13 +127,59 @@ export const TenantsView: React.FC<{
                 </div>
 
                 <div style={{ marginTop: 14, paddingTop: 10, borderTop: '1px solid var(--border-subtle)', fontFamily: 'var(--font-mono)', fontSize: 10, color: 'var(--text-muted)' }}>
-                  {t.members?.length || 0} federated SSO members
+                  {t.members?.length || 0} members assigned
                 </div>
               </div>
             </div>
           )
         })}
       </div>
+
+      {isSuperAdmin && (
+        <div className="panel" style={{ marginTop: 18 }}>
+          <div className="panel-header">
+            <h2 className="panel-title">
+              <Users size={13} style={{ marginRight: 6, verticalAlign: -2 }} />
+              Registered Accounts (Local Signup Directory)
+            </h2>
+            <span className="tag">{users.length} accounts</span>
+          </div>
+          {users.length === 0 ? (
+            <div className="panel-body mono" style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+              No local accounts created yet. Users who sign up from the login screen automatically appear here with an isolated starter project.
+            </div>
+          ) : (
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Email</th>
+                    <th>Provider</th>
+                    <th>Role</th>
+                    <th>Projects</th>
+                    <th>Status</th>
+                    <th>Last Login</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {users.map((u) => (
+                    <tr key={u.id}>
+                      <td style={{ color: 'var(--text-heading)', fontWeight: 500 }}>{u.name}</td>
+                      <td className="mono">{u.email}</td>
+                      <td><span className="tag">{u.authProvider.toUpperCase()}</span></td>
+                      <td className="mono">{u.role}</td>
+                      <td className="mono">{u.tenantIds.join(', ')}</td>
+                      <td><StatusBadge status={u.status} /></td>
+                      <td className="mono" style={{ color: 'var(--text-muted)' }}>{formatRelativeTime(u.lastLoginAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

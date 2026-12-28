@@ -12,8 +12,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 )
 
 func signTestJWT(t *testing.T, priv *rsa.PrivateKey, kid string, claims map[string]any) string {
@@ -216,5 +219,217 @@ func TestSQLitePersistenceAndRBAC(t *testing.T) {
 	defer func() { _ = reopened.Close() }()
 	if reopened.data.Settings.PlatformTitle != "Persisted Cloud" {
 		t.Fatalf("expected persisted title 'Persisted Cloud', got %q", reopened.data.Settings.PlatformTitle)
+	}
+}
+
+func TestSignupLocalLoginAndToggles(t *testing.T) {
+	dbFile := filepath.Join(t.TempDir(), "auth.db")
+	cfg := LoadConfig()
+	cfg.DatabaseURL = dbFile
+	cfg.AuthMode = "demo"
+	cfg.AuthAllowLocalLogin = true
+	cfg.AuthAllowSignup = true
+	cfg.AuthAllowDemoFallback = false
+
+	store := NewStore(dbFile, cfg)
+	defer func() { _ = store.Close() }()
+	auth := NewAuthManager(cfg)
+	srv := &Server{cfg: cfg, store: store, auth: auth, pve: NewProxmoxClient(cfg), relay: NewConsoleRelay()}
+	handler := srv.routes()
+
+	// 1. Weak password rejected
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/signup", bytes.NewBufferString(`{"name":"Ada Lovelace","email":"ada@example.com","password":"short","projectName":"Ada Lab"}`))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected weak password 400, got %d", rr.Code)
+	}
+
+	// 2. Valid signup creates isolated tenant, starter VPC, bcrypt user (hash never leaked)
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/signup", bytes.NewBufferString(`{"name":"Ada Lovelace","email":"ada@example.com","password":"super-secret-password","projectName":"Ada Lab"}`))
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected signup 201, got %d %s", rr.Code, rr.Body.String())
+	}
+	if bytes.Contains(rr.Body.Bytes(), []byte("passwordHash")) || bytes.Contains(rr.Body.Bytes(), []byte("$2a$")) {
+		t.Fatal("password hash must never be exposed in API responses")
+	}
+	adaCookies := rr.Result().Cookies()
+
+	// 3. New user cannot see other tenants' VMs in bootstrap
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap", nil)
+	for _, c := range adaCookies {
+		req.AddCookie(c)
+	}
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected bootstrap 200, got %d", rr.Code)
+	}
+	var boot struct {
+		VMs     []VM     `json:"vms"`
+		Tenants []Tenant `json:"tenants"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &boot); err != nil {
+		t.Fatalf("decode bootstrap: %v", err)
+	}
+	if len(boot.Tenants) != 1 || len(boot.VMs) != 0 {
+		t.Fatalf("expected strictly isolated empty starter tenant, got tenants=%d vms=%d", len(boot.Tenants), len(boot.VMs))
+	}
+
+	// 4. Duplicate email returns 409 Conflict
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/signup", bytes.NewBufferString(`{"name":"Ada Two","email":"ADA@example.com","password":"another-strong-password"}`))
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("expected duplicate email 409, got %d", rr.Code)
+	}
+
+	// 5. Wrong password returns 401
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"email":"ada@example.com","password":"wrong-password"}`))
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected wrong password 401, got %d", rr.Code)
+	}
+
+	// 6. Correct password returns 200
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"email":"ada@example.com","password":"super-secret-password"}`))
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected valid local login 200, got %d %s", rr.Code, rr.Body.String())
+	}
+
+	// 7. Disabled toggles block signup and login with 403
+	store.mu.Lock()
+	store.data.Settings.AllowLocalSignup = false
+	store.data.Settings.AllowLocalLogin = false
+	store.mu.Unlock()
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/signup", bytes.NewBufferString(`{"name":"Bob","email":"bob@example.com","password":"strong-password-123"}`))
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected disabled signup 403, got %d", rr.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewBufferString(`{"email":"ada@example.com","password":"super-secret-password"}`))
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("expected disabled local login 403, got %d", rr.Code)
+	}
+}
+
+func TestWebSocketConsoleRelayIsolation(t *testing.T) {
+	dbFile := filepath.Join(t.TempDir(), "ws.db")
+	cfg := LoadConfig()
+	cfg.DatabaseURL = dbFile
+	cfg.AuthMode = "demo"
+	cfg.AuthAllowDemoFallback = true
+	cfg.AllowedOrigin = "https://console.example.com"
+
+	store := NewStore(dbFile, cfg)
+	defer func() { _ = store.Close() }()
+	auth := NewAuthManager(cfg)
+	srv := &Server{cfg: cfg, store: store, auth: auth, pve: NewProxmoxClient(cfg), relay: NewConsoleRelay()}
+	ts := httptest.NewServer(srv.routes())
+	defer ts.Close()
+
+	// Log in as analytics_viewer (only allowed vm-301 in pool-analytics-stage)
+	resp, err := http.Post(ts.URL+"/api/v1/auth/demo-login", "application/json", bytes.NewBufferString(`{"persona":"analytics_viewer"}`))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("analytics login failed: %v", err)
+	}
+	cookies := resp.Cookies()
+	_ = resp.Body.Close()
+
+	cookieHdr := http.Header{}
+	for _, c := range cookies {
+		cookieHdr.Add("Cookie", c.Name+"="+c.Value)
+	}
+
+	// 1. Cross-tenant ticket mint (vm-101 belongs to prod-core) must return 403
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/vms/vm-101/vncproxy", nil)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("vncproxy req failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected cross-tenant vncproxy 403, got %d", resp.StatusCode)
+	}
+
+	// 2. Mint valid ticket for own VM (vm-301)
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/api/v1/vms/vm-301/vncproxy", nil)
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("own vncproxy failed: %v", err)
+	}
+	var ticketResp struct {
+		Ticket string `json:"ticket"`
+		WSPath string `json:"wsPath"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&ticketResp)
+	_ = resp.Body.Close()
+	if ticketResp.Ticket == "" || ticketResp.WSPath == "" {
+		t.Fatalf("expected non-empty ticket and wsPath, got %+v", ticketResp)
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + ticketResp.WSPath
+
+	// 3. CSWSH: disallowed Origin header must be rejected
+	evilHdr := cookieHdr.Clone()
+	evilHdr.Set("Origin", "https://evil.example.com")
+	if _, r, err := websocket.DefaultDialer.Dial(wsURL, evilHdr); err == nil {
+		t.Fatal("expected CSWSH origin to be rejected")
+	} else if r != nil && r.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected CSWSH 403, got %d", r.StatusCode)
+	}
+
+	// 4. Cross-tenant WS connect using own ticket against another tenant's VM must be rejected
+	crossURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/v1/vms/vm-101/vncws?ticket=" + ticketResp.Ticket
+	if _, r, err := websocket.DefaultDialer.Dial(crossURL, cookieHdr); err == nil {
+		t.Fatal("expected cross-tenant WS connect to be rejected")
+	} else if r != nil && r.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected cross-tenant WS 403, got %d", r.StatusCode)
+	}
+
+	// 5. Valid same-tenant WS connect succeeds and echoes authenticated frames
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, cookieHdr)
+	if err != nil {
+		t.Fatalf("expected valid WS connect to succeed, got: %v", err)
+	}
+	_, welcomeBytes, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("expected welcome frame: %v", err)
+	}
+	var welcome map[string]any
+	_ = json.Unmarshal(welcomeBytes, &welcome)
+	if welcome["type"] != "connected" || welcome["vmId"] != "vm-301" {
+		t.Fatalf("unexpected welcome payload: %+v", welcome)
+	}
+	if err := conn.WriteMessage(websocket.TextMessage, []byte("ping-key")); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+	_, ackBytes, err := conn.ReadMessage()
+	if err != nil || !bytes.Contains(ackBytes, []byte("ping-key")) {
+		t.Fatalf("expected ack echo, got err=%v body=%s", err, string(ackBytes))
+	}
+	_ = conn.Close()
+
+	// 6. Ticket replay (single-use) must be rejected with 403
+	if _, r, err := websocket.DefaultDialer.Dial(wsURL, cookieHdr); err == nil {
+		t.Fatal("expected replayed single-use ticket to be rejected")
+	} else if r != nil && r.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected replay 403, got %d", r.StatusCode)
 	}
 }

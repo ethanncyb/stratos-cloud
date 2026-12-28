@@ -34,8 +34,24 @@ CREATE TABLE IF NOT EXISTS platform_settings (
     support_email TEXT NOT NULL DEFAULT '',
     maintenance_banner TEXT NOT NULL DEFAULT '',
     session_timeout_hours INTEGER NOT NULL DEFAULT 12,
+    allow_local_login INTEGER NOT NULL DEFAULT 1,
+    allow_local_signup INTEGER NOT NULL DEFAULT 1,
+    authentik_enabled INTEGER NOT NULL DEFAULT 1,
     updated_at TEXT NOT NULL,
     updated_by TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    password_hash TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'tenant_admin',
+    tenant_ids_json TEXT NOT NULL DEFAULT '[]',
+    auth_provider TEXT NOT NULL DEFAULT 'local',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    last_login_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS tenants (
@@ -155,6 +171,25 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+func hasSQLiteColumn(db *sql.DB, table, column string) bool {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err == nil && name == column {
+			return true
+		}
+	}
+	return false
+}
+
 func NewStore(dbPath string, cfg Config) *Store {
 	if dbPath == "" {
 		dbPath = "data/platform.db"
@@ -170,6 +205,22 @@ func NewStore(dbPath string, cfg Config) *Store {
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(sqliteSchema); err != nil {
 		log.Fatalf("init sqlite schema: %v", err)
+	}
+	// Idempotent schema upgrades for pre-existing SQLite databases
+	for _, mig := range []struct {
+		col string
+		ddl string
+	}{
+		{"allow_local_login", "ALTER TABLE platform_settings ADD COLUMN allow_local_login INTEGER NOT NULL DEFAULT 1"},
+		{"allow_local_signup", "ALTER TABLE platform_settings ADD COLUMN allow_local_signup INTEGER NOT NULL DEFAULT 1"},
+		{"authentik_enabled", "ALTER TABLE platform_settings ADD COLUMN authentik_enabled INTEGER NOT NULL DEFAULT 1"},
+	} {
+		if !hasSQLiteColumn(db, "platform_settings", mig.col) {
+			if _, err := db.Exec(mig.ddl); err != nil {
+				log.Fatalf("migrate platform_settings.%s: %v", mig.col, err)
+			}
+			log.Printf("Migrated SQLite schema: added platform_settings.%s", mig.col)
+		}
 	}
 
 	s := &Store{db: db}
@@ -196,18 +247,38 @@ func (s *Store) loadFromDB() (StateData, bool) {
 	}
 
 	// Settings
+	var allowLocal, allowSignup, akEnabled int
 	err := s.db.QueryRow(`
 		SELECT platform_title, platform_subtitle, logo_data_url, login_headline, login_description,
-		       primary_domain, support_email, maintenance_banner, session_timeout_hours, updated_at, updated_by
+		       primary_domain, support_email, maintenance_banner, session_timeout_hours,
+		       allow_local_login, allow_local_signup, authentik_enabled, updated_at, updated_by
 		FROM platform_settings WHERE id = 1
 	`).Scan(
 		&out.Settings.PlatformTitle, &out.Settings.PlatformSubtitle, &out.Settings.LogoDataURL,
 		&out.Settings.LoginHeadline, &out.Settings.LoginDescription, &out.Settings.PrimaryDomain,
 		&out.Settings.SupportEmail, &out.Settings.MaintenanceBanner, &out.Settings.SessionTimeoutHours,
+		&allowLocal, &allowSignup, &akEnabled,
 		&out.Settings.UpdatedAt, &out.Settings.UpdatedBy,
 	)
 	if err != nil {
 		out.Settings = defaultSettings()
+	} else {
+		out.Settings.AllowLocalLogin = allowLocal == 1
+		out.Settings.AllowLocalSignup = allowSignup == 1
+		out.Settings.AuthentikEnabled = akEnabled == 1
+	}
+
+	// Users
+	if rows, err := s.db.Query("SELECT id, email, name, password_hash, role, tenant_ids_json, auth_provider, status, created_at, last_login_at FROM users ORDER BY created_at ASC"); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var u LocalUser
+			var tids string
+			if err := rows.Scan(&u.ID, &u.Email, &u.Name, &u.PasswordHash, &u.Role, &tids, &u.AuthProvider, &u.Status, &u.CreatedAt, &u.LastLoginAt); err == nil {
+				_ = json.Unmarshal([]byte(tids), &u.TenantIDs)
+				out.Users = append(out.Users, u)
+			}
+		}
 	}
 
 	// Tenants
@@ -302,6 +373,13 @@ func (s *Store) loadFromDB() (StateData, bool) {
 	return out, true
 }
 
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 func (s *Store) saveLocked() error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -316,8 +394,8 @@ func (s *Store) saveLocked() error {
 	// Settings
 	st := s.data.Settings
 	if _, err = tx.Exec(`
-		INSERT INTO platform_settings (id, platform_title, platform_subtitle, logo_data_url, login_headline, login_description, primary_domain, support_email, maintenance_banner, session_timeout_hours, updated_at, updated_by)
-		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO platform_settings (id, platform_title, platform_subtitle, logo_data_url, login_headline, login_description, primary_domain, support_email, maintenance_banner, session_timeout_hours, allow_local_login, allow_local_signup, authentik_enabled, updated_at, updated_by)
+		VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET
 			platform_title=excluded.platform_title,
 			platform_subtitle=excluded.platform_subtitle,
@@ -328,15 +406,26 @@ func (s *Store) saveLocked() error {
 			support_email=excluded.support_email,
 			maintenance_banner=excluded.maintenance_banner,
 			session_timeout_hours=excluded.session_timeout_hours,
+			allow_local_login=excluded.allow_local_login,
+			allow_local_signup=excluded.allow_local_signup,
+			authentik_enabled=excluded.authentik_enabled,
 			updated_at=excluded.updated_at,
 			updated_by=excluded.updated_by
-	`, st.PlatformTitle, st.PlatformSubtitle, st.LogoDataURL, st.LoginHeadline, st.LoginDescription, st.PrimaryDomain, st.SupportEmail, st.MaintenanceBanner, st.SessionTimeoutHours, st.UpdatedAt, st.UpdatedBy); err != nil {
+	`, st.PlatformTitle, st.PlatformSubtitle, st.LogoDataURL, st.LoginHeadline, st.LoginDescription, st.PrimaryDomain, st.SupportEmail, st.MaintenanceBanner, st.SessionTimeoutHours, boolInt(st.AllowLocalLogin), boolInt(st.AllowLocalSignup), boolInt(st.AuthentikEnabled), st.UpdatedAt, st.UpdatedBy); err != nil {
 		return err
 	}
 
 	// Replace normalized state tables atomically inside transaction
-	for _, tbl := range []string{"audit_logs", "tasks", "os_images", "ssh_keys", "firewall_rules", "vpc_networks", "vms", "clusters", "tenants"} {
+	for _, tbl := range []string{"audit_logs", "tasks", "os_images", "ssh_keys", "firewall_rules", "vpc_networks", "vms", "clusters", "users", "tenants"} {
 		if _, err = tx.Exec("DELETE FROM " + tbl); err != nil {
+			return err
+		}
+	}
+
+	for _, u := range s.data.Users {
+		tids, _ := json.Marshal(u.TenantIDs)
+		if _, err = tx.Exec("INSERT INTO users (id, email, name, password_hash, role, tenant_ids_json, auth_provider, status, created_at, last_login_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			u.ID, u.Email, u.Name, u.PasswordHash, u.Role, string(tids), u.AuthProvider, u.Status, u.CreatedAt, u.LastLoginAt); err != nil {
 			return err
 		}
 	}
@@ -555,6 +644,9 @@ func defaultSettings() PlatformSettings {
 		SupportEmail:        "cloud-ops@company.internal",
 		MaintenanceBanner:   "",
 		SessionTimeoutHours: 12,
+		AllowLocalLogin:     true,
+		AllowLocalSignup:    true,
+		AuthentikEnabled:    true,
 		UpdatedAt:           time.Now().UTC().Format(time.RFC3339),
 		UpdatedBy:           "system",
 	}
