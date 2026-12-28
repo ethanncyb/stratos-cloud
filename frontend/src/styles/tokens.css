@@ -1,0 +1,222 @@
+/* Stratos Cloud — SpaceX-Inspired Design System (Dark & Light Themes) */
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Obsidian surface hierarchy */
+  --bg-void: #000000;
+  --bg-shell: #050608;
+  --bg-topbar: rgba(5, 6, 8, 0.92);
+  --bg-surface: #0a0c10;
+  --bg-elevated: #0f1218;
+  --bg-hover: #151a22;
+  --bg-active: #1c222d;
+  --bg-input: #07090c;
+  --bg-code: #030406;
+
+  /* Hairline engineering borders */
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.13);
+  --border-strong: rgba(255, 255, 255, 0.26);
+  --border-focus: #e2e8f0;
+
+  /* Stark monochrome typography */
+  --text-primary: #f8fafc;
+  --text-heading: #ffffff;
+  --text-secondary: #a1a9b8;
+  --text-muted: #646f80;
+  --text-inverse: #000000;
+  --text-code: #cbd5e1;
+
+  /* Primary CTA & accents */
+  --cta-bg: #ffffff;
+  --cta-fg: #000000;
+  --cta-hover: #dce3ee;
+  --accent-ice: #93c5fd;
+  --accent-telemetry: #38bdf8;
+  --accent-telemetry-dim: rgba(56, 189, 248, 0.12);
+
+  /* Chart colors */
+  --chart-grid: rgba(255, 255, 255, 0.06);
+  --chart-axis: #646f80;
+  --chart-primary: #ffffff;
+  --chart-tooltip-bg: #0a0c10;
+  --chart-tooltip-border: rgba(255, 255, 255, 0.2);
+
+  /* Semantic status */
+  --status-nominal: #22c55e;
+  --status-nominal-fg: #4ade80;
+  --status-nominal-bg: rgba(34, 197, 94, 0.12);
+  --status-warn: #f59e0b;
+  --status-warn-fg: #fbbf24;
+  --status-warn-bg: rgba(245, 158, 11, 0.12);
+  --status-abort: #ef4444;
+  --status-abort-fg: #f87171;
+  --status-abort-bg: rgba(239, 68, 68, 0.12);
+  --status-hold: #64748b;
+  --status-hold-fg: #94a3b8;
+  --status-hold-bg: rgba(100, 116, 139, 0.14);
+  --status-deploy: #38bdf8;
+  --status-deploy-fg: #7dd3fc;
+  --status-deploy-bg: rgba(56, 189, 248, 0.12);
+
+  /* Typography */
+  --font-display: 'Space Grotesk', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Geometry — razor-sharp engineering tolerances */
+  --radius-none: 0px;
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+
+  /* Layout */
+  --topbar-h: 52px;
+  --sidebar-w: 244px;
+  --sidebar-w-collapsed: 60px;
+
+  /* Transitions */
+  --t-fast: 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --t-med: 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  /* Crisp aerospace daylight surfaces */
+  --bg-void: #f4f6f9;
+  --bg-shell: #ffffff;
+  --bg-topbar: rgba(255, 255, 255, 0.94);
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f5f9;
+  --bg-hover: #e9eef5;
+  --bg-active: #dfe7f1;
+  --bg-input: #f8fafc;
+  --bg-code: #0b0f17;
+
+  /* Precision graphite borders */
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-default: rgba(15, 23, 42, 0.15);
+  --border-strong: rgba(15, 23, 42, 0.3);
+  --border-focus: #0f172a;
+
+  /* Crisp high-contrast ink */
+  --text-primary: #0f172a;
+  --text-heading: #020617;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-inverse: #ffffff;
+  --text-code: #e2e8f0;
+
+  /* Primary CTA & accents */
+  --cta-bg: #0a0c10;
+  --cta-fg: #ffffff;
+  --cta-hover: #1e293b;
+  --accent-ice: #0284c7;
+  --accent-telemetry: #0284c7;
+  --accent-telemetry-dim: rgba(2, 132, 199, 0.1);
+
+  /* Chart colors */
+  --chart-grid: rgba(15, 23, 42, 0.08);
+  --chart-axis: #64748b;
+  --chart-primary: #0f172a;
+  --chart-tooltip-bg: #ffffff;
+  --chart-tooltip-border: rgba(15, 23, 42, 0.18);
+
+  /* Semantic status */
+  --status-nominal: #16a34a;
+  --status-nominal-fg: #15803d;
+  --status-nominal-bg: rgba(22, 163, 74, 0.1);
+  --status-warn: #d97706;
+  --status-warn-fg: #b45309;
+  --status-warn-bg: rgba(217, 119, 6, 0.1);
+  --status-abort: #dc2626;
+  --status-abort-fg: #b91c1c;
+  --status-abort-bg: rgba(220, 38, 38, 0.09);
+  --status-hold: #64748b;
+  --status-hold-fg: #475569;
+  --status-hold-bg: rgba(100, 116, 139, 0.12);
+  --status-deploy: #0284c7;
+  --status-deploy-fg: #0369a1;
+  --status-deploy-bg: rgba(2, 132, 199, 0.1);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: var(--bg-void);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+code,
+pre,
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-void);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-default);
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+}
+
+@keyframes pulse-dot {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes slide-in-right {
+  from { opacity: 0; transform: translateX(20px); }
+  to { opacity: 1; transform: translateX(0); }
+}

@@ -1,0 +1,151 @@
+# Stratos Cloud — Complete Setup & Deployment Guide
+
+This guide covers deploying **Stratos Cloud** (a multi-tenant AWS/GCP/OCI-style wrapper for **Proxmox VE 8/9** with **Authentik OIDC SSO** and **SQLite / PostgreSQL** storage) from zero to production.
+
+---
+
+## 1. Prerequisites
+
+- **Docker Engine 24+** and **Docker Compose v2** (or Go 1.26+ & Node.js 22+ for local dev)
+- **Proxmox VE 8.x or 9.x** cluster reachable over HTTPS (`:8006`)
+- **Authentik** instance (optional for demo/sandbox mode; required for production SSO)
+- Reverse proxy (Caddy, Nginx, or Traefik) terminating TLS with WebSocket upgrade support for noVNC consoles
+
+---
+
+## 2. Quick Start with Docker Compose (Recommended)
+
+```bash
+# 1. Copy environment template
+cp .env.example .env
+
+# 2. Generate a strong session secret
+openssl rand -hex 32
+# Paste into SESSION_SECRET in .env
+
+# 3. Build and launch (uses embedded SQLite WAL database automatically)
+docker compose up --build -d
+
+# 4. Check health endpoint
+curl http://localhost:8080/api/v1/health
+```
+
+Open `http://localhost:8080`. All data (including **Super Admin branding, uploaded logo, projects, quotas, VMs, snapshots, backups, and audit logs**) is persisted in the Docker volume `stratos_data` (`/app/data/platform.db`).
+
+---
+
+## 3. Configure Proxmox VE (Least-Privilege Wrapper)
+
+Stratos Cloud **never uses `root@pam`**. Run these commands on a Proxmox node to create a dedicated privilege-separated API token scoped to each project's resource pool:
+
+```bash
+# Create least-privilege role (PVE 9 replaces VM.Monitor with VM.GuestAgent.Audit)
+pveum role add CloudPlatform -privs "\
+  Sys.Audit Pool.Audit VM.Audit VM.Allocate VM.Clone VM.Config.CPU \
+  VM.Config.Memory VM.Config.Disk VM.Config.Network VM.Config.Cloudinit \
+  VM.Config.Options VM.PowerMgmt VM.Snapshot VM.Snapshot.Rollback \
+  VM.Console VM.GuestAgent.Audit Datastore.AllocateSpace \
+  Datastore.Audit SDN.Audit SDN.Use"
+
+# Create service user and privilege-separated token
+pveum user add cloudplatform@pve --comment "Stratos Cloud Multi-Tenant Wrapper"
+pveum user token add cloudplatform@pve api --privsep 1
+# Copy the returned secret into PROXMOX_TOKEN_SECRET in .env
+
+# Create one Proxmox Resource Pool per project (tenant)
+pveum pool add pool-prod-core
+pveum pool add pool-eng-platform
+pveum pool add pool-analytics-stage
+
+# Grant read visibility at cluster root to BOTH user and token (privsep=1 intersection)
+pveum acl modify / -user cloudplatform@pve -role PVEAuditor
+pveum acl modify / -token cloudplatform@pve!api -role PVEAuditor
+
+# Grant full VM management ONLY inside each tenant pool
+for POOL in pool-prod-core pool-eng-platform pool-analytics-stage; do
+  pveum acl modify "/pool/${POOL}" -user cloudplatform@pve -role CloudPlatform
+  pveum acl modify "/pool/${POOL}" -token cloudplatform@pve!api -role CloudPlatform
+done
+```
+
+Update `.env`:
+```env
+PROXMOX_MODE=live
+PROXMOX_URL=https://pve-usw.your-domain:8006
+PROXMOX_TOKEN_ID=cloudplatform@pve!api
+PROXMOX_TOKEN_SECRET=<your-token-secret>
+```
+
+---
+
+## 4. Connect Authentik OIDC SSO
+
+1. In **Authentik Admin → Applications → Providers**, create an **OAuth2/OpenID Provider**:
+   - Client Type: `Confidential`
+   - Client ID: `stratos-cloud-console`
+   - Redirect URI (strict): `https://cloud.your-domain/api/v1/auth/oidc/callback`
+   - Signing Key: **RSA** (recommended for full compatibility with Proxmox VE and OIDC clients)
+   - Scopes: `openid`, `profile`, `email`, and `groups`
+2. Create an **Application** named `Stratos Cloud` (slug `stratos-cloud`) linked to that provider.
+3. Create Authentik **Groups** matching your projects:
+   - `cloud-superadmins` → Global Super Admin (all projects + Platform Settings + Cluster ACLs)
+   - `cloud-prod-admins` → Project Admin on `pool-prod-core`
+   - `cloud-eng-ops` → Operator on `pool-eng-platform`
+   - `cloud-analytics-viewers` → Read-only Viewer on `pool-analytics-stage`
+4. Update `.env` and restart:
+```env
+AUTH_MODE=oidc
+AUTH_ALLOW_DEMO_FALLBACK=false
+COOKIE_SECURE=true
+AUTHENTIK_ISSUER_URL=https://sso.your-domain/application/o/stratos-cloud
+AUTHENTIK_CLIENT_ID=stratos-cloud-console
+AUTHENTIK_CLIENT_SECRET=<your-client-secret>
+AUTHENTIK_REDIRECT_URI=https://cloud.your-domain/api/v1/auth/oidc/callback
+AUTHENTIK_GROUPS_CLAIM=groups
+AUTHENTIK_SUPERADMIN_GROUP=cloud-superadmins
+```
+
+> Tip: You can also copy a ready-to-import **Authentik Blueprint YAML** directly inside the console under **Administration → Identity Provider (SSO)**.
+
+---
+
+## 5. Customize Logo & Platform Title (Super Admin)
+
+1. Sign in as a **Super Admin** (`cloud-superadmins`).
+2. Navigate to **Administration → Platform Settings**.
+3. Upload your custom logo (`PNG`, `SVG`, `JPG`, `WebP` up to 1.5 MB) or paste an HTTPS URL, set your **Platform Title**, **Subtitle**, **Login Headline**, **Support Email**, and optional **Maintenance Banner**.
+4. Click **Save Platform Settings** — updates apply instantly to the topbar, browser tab title, and login screen and persist in the database.
+
+---
+
+## 6. Reverse Proxy (Nginx Example with WebSocket Support for noVNC)
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name cloud.your-domain;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+---
+
+## 7. Database Backup & Restore
+
+- **SQLite (default)**:
+  ```bash
+  # Safe online backup using SQLite WAL checkpoint
+  docker compose exec stratos-cloud sh -c "cp /app/data/platform.db /app/data/backup-$(date +%F).db"
+  ```
+- **PostgreSQL HA Profile**:
+  See [docs/DATABASE.md](docs/DATABASE.md) for scaling guidance and `docker compose --profile postgres up -d`.

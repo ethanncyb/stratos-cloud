@@ -1,0 +1,83 @@
+# Stratos Cloud
+
+A **multi-tenant cloud console wrapper for Proxmox VE 8/9** inspired by **AWS, GCP, and Oracle Cloud** UX, styled with a SpaceX-inspired obsidian dark theme **plus a crisp Light Mode switcher**, featuring **Authentik OIDC SSO**, **Super Admin white-label branding**, an **embedded SQLite (WAL) database**, and **Proxmox-grade VM screen and lifecycle controls**.
+
+**License:** [MIT](LICENSE)
+
+---
+
+## Key Features
+
+- **Standard Cloud Console UX**: Project/Tenant switcher, Dashboard with dual Y-axis CPU/Network metrics, Virtual Machines inventory with search/filters/bulk power controls, Create Instance wizard with live quota checks, Images & ISOs, Snapshots & Backups, Virtual Networks (VPC/SDN), Firewall / Security Groups, SSH Keys, Hypervisor Clusters, Audit Logs, and `⌘K` Command Palette.
+- **Full Proxmox VE VM Control Page**: Live VM screen preview on Summary, dual-mode **noVNC Screen** + interactive **Serial Terminal**, `Ctrl+Alt+Del` / key combos, Fullscreen, `vncproxy` ticket request, Start / Resume / Shutdown / Stop / Reboot / Reset / Pause / Clone / Migrate / Delete, Hardware & ISO mounting, Cloud-Init YAML editor, Snapshot create/rollback/delete, and `vzdump` Backup/Restore.
+- **Super Admin Platform Settings**: Upload a custom brand logo (`PNG`, `JPEG`, `WebP`, `GIF` ≤ 1.5 MB) or paste an HTTPS URL, customize **Platform Title**, **Subtitle**, **Login Headline**, **Domain**, **Support Email**, **Session TTL**, and optional **Maintenance Banner** with live preview — persisted in SQLite.
+- **Light / Dark Theme Switcher**: Available on both the login screen and top navigation bar, persisted in `localStorage`.
+- **Multi-Tenant Isolation & Authentik SSO**: Every project maps 1:1 to a Proxmox resource pool (`/pool/pool-<slug>`) and an Authentik SSO group claim (`cloud-<slug>-admins`). OIDC Authorization Code + PKCE (`S256`) with JWKS RS256/ES256 verification and strict `exp`/`iss`/`aud`/`sub`/`nonce` checks.
+- **Zero-Ops Database**: Pure-Go, CGO-free **SQLite (WAL mode)** by default (`data/platform.db`), plus a portable **PostgreSQL 16** schema and Docker Compose HA profile.
+- **Security Hardened**: Same-origin CORS default (`ALLOWED_ORIGIN` allowlist), `HttpOnly` `SameSite=Lax` signed cookies, anti-SVG-XSS logo validation, security response headers (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`), HTTP timeouts, and graceful shutdown.
+
+---
+
+## Quick Start
+
+### Docker Compose (Recommended)
+
+```bash
+cp .env.example .env
+# Generate a strong secret and paste into SESSION_SECRET in .env:
+openssl rand -hex 32
+
+docker compose up --build -d
+# Open http://localhost:8080
+```
+
+### Local Development
+
+```bash
+# Terminal 1 — Go backend (simulation + SQLite WAL by default)
+cd backend
+go run .
+
+# Terminal 2 — Vite + React frontend (proxies /api -> localhost:8080)
+cd frontend
+npm ci
+npm run dev
+# Open http://localhost:5173
+```
+
+Demo mode provides 4 one-click personas (`Super Admin`, `Project Admin`, `Operator`, `Viewer`) so you can test multi-tenant isolation and RBAC before connecting live Proxmox VE and Authentik.
+
+---
+
+## Status & Production Roadmap
+
+- **Ready Today**: Complete multi-tenant UI, RBAC & quota enforcement, SQLite persistence, Super Admin branding, Light/Dark themes, Authentik OIDC PKCE/JWKS verification, Docker/Compose deployment, and live Proxmox client hooks for `version`, `access/permissions` audits, power actions, and `vncproxy` tickets.
+- **Planned Next (for full production cutover)**: Wire remaining mutating VM operations (create/clone/migrate/snapshots/backups/hardware/SDN) to live `ProxmoxClient` calls, add an integrated WebSocket relay for `@novnc/novnc`, move sessions from memory to DB/Redis for multi-replica HA, and add a runtime `pgx` PostgreSQL driver. See [`AGENTS.md`](AGENTS.md#5-known-limitations--next-engineering-milestones) for the full roadmap.
+
+---
+
+## Documentation
+
+| Document | Audience | Purpose |
+|---|---|---|
+| **[SETUP.md](SETUP.md)** | Users / Operators | Step-by-step Docker, Proxmox VE, Authentik SSO, Nginx WebSocket & backup guide |
+| **[AGENTS.md](AGENTS.md)** | AI Agents & Maintainers | Architecture map, commands, security invariants, testing checklist & roadmap |
+| **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Architects | Evaluation of existing GitHub Proxmox projects & design decisions |
+| **[docs/DATABASE.md](docs/DATABASE.md)** | Operators / DBAs | SQLite vs PostgreSQL 16 comparison & ER diagram |
+| **[docs/PROXMOX_SETUP.md](docs/PROXMOX_SETUP.md)** | Sysadmins | Least-privilege `pveum` role, `privsep=1` token & pool ACLs |
+| **[docs/AUTHENTICATION.md](docs/AUTHENTICATION.md)** | Sysadmins | Authentik OIDC Provider, RSA signing key & group mapping guide |
+
+---
+
+## Tests
+
+```bash
+cd backend && go vet ./... && go test -v ./...
+cd frontend && npx tsc --noEmit && npm run build
+```
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
