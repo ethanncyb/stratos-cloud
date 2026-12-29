@@ -1,5 +1,7 @@
 import type {
   BootstrapPayload,
+  ChatResponse,
+  ChatStatus,
   FirewallRule,
   LocalUser,
   PlatformSettings,
@@ -162,6 +164,11 @@ export const api = {
 
   auditCluster: (clusterId: string) =>
     req<TokenAudit>(`/api/v1/clusters/${clusterId}/audit`, { method: 'POST' }),
+
+  chatStatus: (tenantId?: string) => req<ChatStatus>('/api/v1/chat/status', {}, tenantId),
+
+  chat: (payload: { message?: string; confirmActionId?: string; cancelActionId?: string }, tenantId?: string) =>
+    req<ChatResponse>('/api/v1/chat', { method: 'POST', body: JSON.stringify(payload) }, tenantId),
 }
 
 export function formatUptime(sec: number): string {

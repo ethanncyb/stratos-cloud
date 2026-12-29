@@ -160,3 +160,24 @@ server {
   ```
 - **PostgreSQL HA Profile**:
   See [docs/DATABASE.md](docs/DATABASE.md) for scaling guidance and `docker compose --profile postgres up -d`.
+
+---
+
+## 8. Enable AI Copilot with `proxmox-mcp-server` (Optional Live MCP Mode)
+
+Stratos Cloud includes [`ethanncyb/proxmox-mcp-server`](https://github.com/ethanncyb/proxmox-mcp-server) as a git submodule at `integrations/proxmox-mcp-server` (clone with `git clone --recurse-submodules`, or run `git submodule update --init --recursive`).
+
+Out of the box, **Stratos Copilot** works with **zero external services or API keys** using its built-in tenant-scoped NLP command router. To connect the live 374-tool MCP Streamable HTTP server:
+
+```bash
+# 1. Generate 3 distinct per-role tokens (>= 16 chars each) in .env
+MCP_AUTH_TOKEN_READ=$(openssl rand -hex 24)
+MCP_AUTH_TOKEN_OPERATOR=$(openssl rand -hex 24)
+MCP_AUTH_TOKEN_ADMIN=$(openssl rand -hex 24)
+MCP_SERVER_URL=http://proxmox-mcp-server:8811/mcp
+
+# 2. Start the optional internal MCP container (never exposed publicly)
+docker compose --profile mcp up --build -d
+```
+
+Optional: set `CHAT_LLM_BASE_URL`, `CHAT_LLM_API_KEY`, and `CHAT_LLM_MODEL` to plug in any OpenAI-compatible LLM (OpenAI, OpenRouter, Ollama, vLLM, LiteLLM) for freeform natural-language intent routing. All LLM-chosen intents still pass through Stratos Cloud's strict tenant isolation, RBAC, and destructive-action confirmation gates.

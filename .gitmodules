@@ -1,0 +1,3 @@
+[submodule "integrations/proxmox-mcp-server"]
+	path = integrations/proxmox-mcp-server
+	url = https://github.com/ethanncyb/proxmox-mcp-server.git

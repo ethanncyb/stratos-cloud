@@ -19,11 +19,13 @@ import (
 )
 
 type Server struct {
-	cfg   Config
-	store *Store
-	auth  *AuthManager
-	pve   *ProxmoxClient
-	relay *ConsoleRelay
+	cfg         Config
+	store       *Store
+	auth        *AuthManager
+	pve         *ProxmoxClient
+	relay       *ConsoleRelay
+	mcp         *MCPClient
+	chatConfirm *ChatConfirmStore
 }
 
 func (s *Server) isLiveProxmox() bool {
@@ -2054,6 +2056,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/ssh-keys", s.requireAuth(s.handleCreateSSHKey))
 	mux.HandleFunc("POST /api/v1/tenants", s.requireAuth(s.handleCreateTenant))
 	mux.HandleFunc("POST /api/v1/clusters/{id}/audit", s.requireAuth(s.handleAuditCluster))
+	mux.HandleFunc("GET /api/v1/chat/status", s.requireAuth(s.handleChatStatus))
+	mux.HandleFunc("POST /api/v1/chat", s.requireAuth(s.handleChat))
 
 	if s.cfg.StaticDir != "" {
 		fs := http.FileServer(http.Dir(s.cfg.StaticDir))
@@ -2081,7 +2085,9 @@ func main() {
 	auth := NewAuthManager(cfg)
 	pve := NewProxmoxClient(cfg)
 	relay := NewConsoleRelay()
-	srv := &Server{cfg: cfg, store: store, auth: auth, pve: pve, relay: relay}
+	mcp := NewMCPClient(cfg)
+	chatConfirm := NewChatConfirmStore()
+	srv := &Server{cfg: cfg, store: store, auth: auth, pve: pve, relay: relay, mcp: mcp, chatConfirm: chatConfirm}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

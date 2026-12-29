@@ -37,6 +37,17 @@ type Config struct {
 	AuthentikGroupsClaim   string
 	AuthentikSuperAdminGrp string
 	AuthentikScopes        string
+
+	// Proxmox MCP Server & AI Chatbot configuration
+	MCPEnabled           bool
+	MCPServerURL         string // e.g. http://proxmox-mcp:8811/mcp
+	MCPAuthToken         string
+	MCPAuthTokenRead     string
+	MCPAuthTokenOperator string
+	MCPAuthTokenAdmin    string
+	ChatLLMBaseURL       string // Optional OpenAI-compatible API endpoint
+	ChatLLMAPIKey        string
+	ChatLLMModel         string
 }
 
 func envOr(key, fallback string) string {
@@ -105,5 +116,14 @@ func LoadConfig() Config {
 		AuthentikGroupsClaim:   envOr("AUTHENTIK_GROUPS_CLAIM", "groups"),
 		AuthentikSuperAdminGrp: envOr("AUTHENTIK_SUPERADMIN_GROUP", "cloud-superadmins"),
 		AuthentikScopes:        envOr("AUTHENTIK_SCOPES", "openid profile email groups"),
+		MCPEnabled:             envBool("MCP_ENABLED", true),
+		MCPServerURL:           strings.TrimRight(envOr("MCP_SERVER_URL", ""), "/"),
+		MCPAuthToken:           envOr("MCP_AUTH_TOKEN", ""),
+		MCPAuthTokenRead:       envOr("MCP_AUTH_TOKEN_READ", ""),
+		MCPAuthTokenOperator:   envOr("MCP_AUTH_TOKEN_OPERATOR", ""),
+		MCPAuthTokenAdmin:      envOr("MCP_AUTH_TOKEN_ADMIN", ""),
+		ChatLLMBaseURL:         strings.TrimRight(envOr("CHAT_LLM_BASE_URL", ""), "/"),
+		ChatLLMAPIKey:          envOr("CHAT_LLM_API_KEY", ""),
+		ChatLLMModel:           envOr("CHAT_LLM_MODEL", "gpt-4o-mini"),
 	}
 }

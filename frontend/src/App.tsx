@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import {
   Activity,
+  Bot,
   Camera,
   ChevronRight,
   Disc,
@@ -35,6 +36,7 @@ import { LaunchWizardView } from './components/LaunchWizardView'
 import { FirewallView, ImagesView, NetworksView, SSHKeysView, SnapshotsView } from './components/NetworkViews'
 import { AuditView, AuthentikView, ClustersView, TenantsView } from './components/PlatformViews'
 import { SettingsView } from './components/SettingsView'
+import { ChatBotPanel } from './components/ChatBotPanel'
 
 interface ToastItem {
   id: number
@@ -108,6 +110,7 @@ export default function App() {
   const [cmdOpen, setCmdOpen] = useState(false)
   const [cmdQuery, setCmdQuery] = useState('')
   const [tasksOpen, setTasksOpen] = useState(false)
+  const [chatOpen, setChatOpen] = useState(false)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('stratos-theme')
@@ -190,6 +193,7 @@ export default function App() {
       } else if (e.key === 'Escape') {
         setCmdOpen(false)
         setTasksOpen(false)
+        setChatOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -327,6 +331,10 @@ export default function App() {
           >
             {theme === 'dark' ? <Sun size={13} /> : <Moon size={13} />}
             {theme === 'dark' ? 'Light' : 'Dark'}
+          </button>
+
+          <button id="btn-topbar-copilot" className="btn btn-sm" onClick={() => setChatOpen(true)}>
+            <Bot size={12} /> Copilot
           </button>
 
           <button className="btn btn-sm" onClick={() => setTasksOpen(true)}>
@@ -598,6 +606,26 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {!chatOpen && (
+        <button id="btn-fab-copilot" className="chat-fab" onClick={() => setChatOpen(true)} title="Open Stratos Copilot (Proxmox MCP)">
+          <Bot size={15} />
+          <span>Copilot (MCP)</span>
+        </button>
+      )}
+
+      {activeTenant && (
+        <ChatBotPanel
+          open={chatOpen}
+          activeTenantId={activeTenant.id}
+          activeTenantName={activeTenant.name}
+          activePool={activeTenant.proxmoxPool}
+          onClose={() => setChatOpen(false)}
+          onActionExecuted={async () => {
+            await loadBootstrap(activeTenant.id)
+          }}
+        />
       )}
 
       <div className="toast-stack">

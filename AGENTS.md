@@ -22,7 +22,9 @@ This file is the single source of truth for any AI coding agent or engineer taki
 .
 ├── backend/
 │   ├── auth.go            # Authentik OIDC (PKCE S256), JWKS RS256/ES256 verification, bcrypt hashing, signed cookies
-│   ├── config.go          # Env-driven config loader (defaults: demo auth, local signup on, mock Proxmox, SQLite)
+│   ├── chatbot.go         # Multi-tenant MCP Streamable HTTP client, NLP/LLM intent router, confirmation store
+│   ├── chatbot_test.go    # Tests: chat RBAC, cross-tenant denial, single-use confirm tokens, mock MCP HTTP/SSE
+│   ├── config.go          # Env-driven config loader (defaults: demo auth, local signup on, mock Proxmox, SQLite, MCP on)
 │   ├── console_relay.go   # 5-gate tenant-isolated WebSocket noVNC relay (/api/v1/vms/{id}/vncws) + single-use tickets
 │   ├── main.go            # HTTP router, security/CORS middleware, hybrid auth, RBAC, quotas, live Proxmox wiring
 │   ├── models.go          # Shared domain structs (Settings, LocalUser, Tenant, Cluster, VM, VPC, Audit, Task)
@@ -34,6 +36,8 @@ This file is the single source of truth for any AI coding agent or engineer taki
 │   └── schema.sql         # Reference SQL schema compatible with SQLite WAL and PostgreSQL 16+
 ├── deploy/
 │   └── pve-bootstrap.sh   # Idempotent one-shot Proxmox VE host bootstrap (zero resident daemon)
+├── integrations/
+│   └── proxmox-mcp-server/ # Git submodule: ethanncyb/proxmox-mcp-server (374-tool Proxmox MCP server)
 ├── docs/
 │   ├── ARCHITECTURE.md            # Open-source Proxmox comparison & architectural decisions
 │   ├── AUTHENTICATION.md          # Authentik OIDC provider/groups/blueprint setup
@@ -62,6 +66,7 @@ This file is the single source of truth for any AI coding agent or engineer taki
 │   │       ├── VMDetailView.tsx      # Full PVE control page (screen preview, noVNC/serial, Ctrl+Alt+Del, clone, migrate, hardware, Cloud-Init, snapshots, backups, network, metrics, UPID tasks)
 │   │       ├── NetworkViews.tsx      # Images, Snapshots, VPC Networks, Firewall Rules, SSH Keys
 │   │       ├── PlatformViews.tsx     # Projects & Quotas, Identity Provider (SSO), Hypervisor Clusters, Audit Logs
+│   │       ├── ChatBotPanel.tsx      # Stratos Copilot slide-over drawer (MCP tool pills, confirm cards, NLP/LLM)
 │   │       └── SettingsView.tsx      # Super Admin logo upload (raster-only) & branding editor + live preview
 │   ├── index.html
 │   ├── package.json

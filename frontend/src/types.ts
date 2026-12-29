@@ -367,3 +367,59 @@ export type RouteId =
   | 'audit'
   | 'settings'
   | 'vm-detail'
+
+export interface ChatToolResult {
+  tool: string
+  status: 'ok' | 'denied' | 'error' | 'confirmation_required'
+  source: string
+  role: string
+  args?: Record<string, unknown>
+  summary: string
+  durationMs: number
+}
+
+export interface PendingChatAction {
+  id: string
+  tool: string
+  description: string
+  risk: string
+  vmId: string
+  vmName: string
+  args?: Record<string, unknown>
+  expiresAt: string
+}
+
+export interface MCPToolCatalogEntry {
+  name: string
+  category: string
+  minRole: string
+  destructive?: boolean
+  description: string
+}
+
+export interface ChatStatus {
+  enabled: boolean
+  mcpConnected: boolean
+  mcpState: string
+  mcpServerUrl: string
+  mcpRepo: string
+  mcpSubmodule: string
+  mcpVersion: string
+  mcpTotalTools: number
+  effectiveRole: 'read' | 'operator' | 'admin'
+  allowedCoreTool: number
+  assistantMode: 'llm' | 'builtin'
+  llmModel: string
+  catalog: MCPToolCatalogEntry[]
+  suggestions: string[]
+}
+
+export interface ChatResponse {
+  reply: string
+  actions: ChatToolResult[]
+  pendingConfirmation?: PendingChatAction | null
+  mcpState: string
+  mode: string
+  assistantMode?: string
+  timestamp: string
+}

@@ -39,6 +39,31 @@ services:
       timeout: 5s
       retries: 5
 
+  # Optional Proxmox MCP Server for AI Copilot: docker compose --profile mcp up -d
+  proxmox-mcp-server:
+    build:
+      context: ./integrations/proxmox-mcp-server
+      dockerfile: Dockerfile
+    container_name: stratos-proxmox-mcp
+    profiles: ["mcp"]
+    restart: unless-stopped
+    command: ["proxmox-mcp-server-http"]
+    environment:
+      - PROXMOX_HOST=${PROXMOX_HOST:-pve-usw.cloud.internal}
+      - PROXMOX_PORT=${PROXMOX_PORT:-8006}
+      - PROXMOX_USER=${PROXMOX_USER:-cloudplatform@pve}
+      - PROXMOX_TOKEN_NAME=${PROXMOX_TOKEN_NAME:-api}
+      - PROXMOX_TOKEN_VALUE=${PROXMOX_TOKEN_SECRET:-}
+      - PROXMOX_INSECURE_TLS=${PROXMOX_TLS_SKIP_VERIFY:-true}
+      - MCP_HTTP_HOST=0.0.0.0
+      - MCP_HTTP_PORT=8811
+      - MCP_AUTH_TOKENS=stratos-read:read:${MCP_AUTH_TOKEN_READ:-change-me-read-token-16c},stratos-op:operator:${MCP_AUTH_TOKEN_OPERATOR:-change-me-op-token-16chars},stratos-admin:admin:${MCP_AUTH_TOKEN_ADMIN:-change-me-admin-token-16c}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8811/healthz')"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+
 volumes:
   stratos_data:
   stratos_pg:
