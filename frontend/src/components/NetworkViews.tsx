@@ -28,6 +28,7 @@ export const ImagesView: React.FC<{ images: OSImage[]; onLaunch: () => void }> =
             <div style={{ fontWeight: 500, color: 'var(--text-heading)', fontSize: 14, marginBottom: 6 }}>{img.name}</div>
             <div className="kv-row"><span className="kv-key">Format</span><span className="kv-val">{img.format.toUpperCase()}</span></div>
             <div className="kv-row"><span className="kv-key">Size</span><span className="kv-val">{img.sizeGiB} GiB</span></div>
+            <div className="kv-row"><span className="kv-key">Storage</span><span className="kv-val">{img.storage || '—'}</span></div>
             <div className="kv-row"><span className="kv-key">Template ID</span><span className="kv-val">{img.templateVmid || 'ISO'}</span></div>
             <div className="kv-row"><span className="kv-key">Scope</span><span className="kv-val"><span className="tag">{img.visibility.toUpperCase()}</span></span></div>
             <div className="kv-row"><span className="kv-key">Cloud-Init</span><span className="kv-val">{img.cloudInitReady ? 'YES' : 'NO'}</span></div>
@@ -185,8 +186,8 @@ export const NetworksView: React.FC<{
                   <td style={{ color: 'var(--text-heading)', fontWeight: 500 }}>{n.name}</td>
                   <td className="mono">{n.vnet}</td>
                   <td className="mono">{n.zone} · <span className="tag">{n.type.toUpperCase()}</span></td>
-                  <td className="mono">{n.cidr} / {n.gateway}</td>
-                  <td className="mono">{n.vlanTag}</td>
+                  <td className="mono">{n.cidr || '—'} {n.gateway ? `/ ${n.gateway}` : ''}</td>
+                  <td className="mono">{n.vlanTag > 0 ? n.vlanTag : 'NATIVE'}</td>
                   <td><span className="tag">{n.dhcpEnabled ? 'ON' : 'STATIC'}</span></td>
                   <td><StatusBadge status={n.status} /></td>
                 </tr>

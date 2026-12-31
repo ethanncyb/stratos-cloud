@@ -13,7 +13,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -26,6 +28,7 @@ type Server struct {
 	relay       *ConsoleRelay
 	mcp         *MCPClient
 	chatConfirm *ChatConfirmStore
+	syncMu      sync.Mutex
 }
 
 func (s *Server) isLiveProxmox() bool {
@@ -405,10 +408,19 @@ func (s *Server) handleDemoLogin(w http.ResponseWriter, r *http.Request) {
 	var sessInput UserSession
 	switch req.Persona {
 	case "super_admin":
+		s.store.mu.RLock()
+		allIDs := make([]string, 0, len(s.store.data.Tenants))
+		for _, t := range s.store.data.Tenants {
+			allIDs = append(allIDs, t.ID)
+		}
+		s.store.mu.RUnlock()
+		if len(allIDs) == 0 {
+			allIDs = []string{"ten-prod-core", "ten-eng-platform", "ten-analytics"}
+		}
 		sessInput = UserSession{
 			Sub: "ak-sub-0001", Email: "admin@company.internal", Name: "Alex Mercer",
-			Role: "super_admin", TenantIDs: []string{"ten-prod-core", "ten-eng-platform", "ten-analytics"},
-			ActiveTenantID: "ten-prod-core", AuthProvider: "demo",
+			Role: "super_admin", TenantIDs: allIDs,
+			ActiveTenantID: allIDs[0], AuthProvider: "demo",
 			Groups: []string{s.cfg.AuthentikSuperAdminGrp, "cloud-prod-admins"},
 		}
 	case "prod_admin":
@@ -732,7 +744,7 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request, sess *U
 	}
 	nets := []VPCNetwork{}
 	for _, n := range s.store.data.Networks {
-		if n.TenantID == tenantID {
+		if n.TenantID == tenantID || strings.HasPrefix(n.ID, "bridge-") || strings.HasPrefix(n.ID, "sdn-") {
 			nets = append(nets, n)
 		}
 	}
@@ -795,6 +807,9 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request, sess *U
 		"authConfig": map[string]any{
 			"mode":            s.cfg.AuthMode,
 			"proxmoxMode":     s.cfg.ProxmoxMode,
+			"defaultStorage":  s.findImageStorageLocked(),
+			"backupStorage":   s.findBackupStorageLocked(),
+			"defaultBridge":   s.cfg.ProxmoxDefaultBridge,
 			"databaseDriver":  "sqlite-wal",
 			"databasePath":    s.cfg.DatabaseURL,
 			"issuerUrl":       s.cfg.AuthentikIssuerURL,
@@ -859,18 +874,33 @@ func (s *Server) handleCreateVM(w http.ResponseWriter, r *http.Request, sess *Us
 	}
 
 	osName := "Ubuntu 24.04 LTS"
-	for _, img := range s.store.data.Images {
-		if img.ID == req.ImageID {
-			osName = img.Name
+	var selectedImage *OSImage
+	for i := range s.store.data.Images {
+		if s.store.data.Images[i].ID == req.ImageID {
+			img := &s.store.data.Images[i]
+			if img.Visibility != "public" && img.TenantID != tenant.ID && sess.Role != "super_admin" {
+				writeError(w, http.StatusForbidden, "Access denied: image belongs to another project")
+				return
+			}
+			selectedImage = img
+			osName = selectedImage.Name
 			break
 		}
 	}
+	if s.isLiveProxmox() && tenant.ProxmoxPool == "" {
+		writeError(w, http.StatusBadRequest, "Cannot create instances in a project without an assigned Proxmox resource pool")
+		return
+	}
 
-	vnet, bridge, cidrPrefix := "vnprod01", "vmbr110", "10.110.4"
+	vnet, bridge, cidrPrefix := s.cfg.ProxmoxDefaultBridge, s.cfg.ProxmoxDefaultBridge, "10.10.0"
 	for _, n := range s.store.data.Networks {
-		if n.ID == req.NetworkID && n.TenantID == tenant.ID {
+		if n.ID == req.NetworkID && (n.TenantID == tenant.ID || strings.HasPrefix(n.ID, "bridge-") || strings.HasPrefix(n.ID, "sdn-")) {
 			vnet = n.VNet
-			bridge = fmt.Sprintf("vmbr%d", n.VLANTag)
+			if strings.HasPrefix(n.VNet, "vmbr") {
+				bridge = n.VNet
+			} else if n.VLANTag > 0 {
+				bridge = fmt.Sprintf("vmbr%d", n.VLANTag)
+			}
 			parts := strings.Split(n.Gateway, ".")
 			if len(parts) == 4 {
 				cidrPrefix = strings.Join(parts[:3], ".")
@@ -879,6 +909,10 @@ func (s *Server) handleCreateVM(w http.ResponseWriter, r *http.Request, sess *Us
 		}
 	}
 
+	if len(s.store.data.Clusters) == 0 {
+		writeError(w, http.StatusServiceUnavailable, "No hypervisor clusters synced yet")
+		return
+	}
 	cluster := &s.store.data.Clusters[0]
 	if req.ClusterID != "" {
 		found := false
@@ -897,8 +931,12 @@ func (s *Server) handleCreateVM(w http.ResponseWriter, r *http.Request, sess *Us
 	if req.Node == "" && len(cluster.Nodes) > 0 {
 		req.Node = cluster.Nodes[0].Name
 	}
-	if req.Storage == "" && len(cluster.StoragePools) > 0 {
-		req.Storage = cluster.StoragePools[0].Name
+	if req.Storage == "" {
+		if s.isLiveProxmox() {
+			req.Storage = s.findImageStorageLocked()
+		} else if len(cluster.StoragePools) > 0 {
+			req.Storage = cluster.StoragePools[0].Name
+		}
 	}
 	if req.CloudInitUser == "" {
 		req.CloudInitUser = "ubuntu"
@@ -917,12 +955,80 @@ func (s *Server) handleCreateVM(w http.ResponseWriter, r *http.Request, sess *Us
 		if nextID, err := s.pve.GetNextVMID(); err == nil && nextID > 0 {
 			vmid = nextID
 		}
-		liveUPID, err := s.pve.CreateVM(req.Node, vmid, req.Name, tenant.ProxmoxPool, req.VCPU, req.MemoryGiB, req.DiskGiB, req.Storage, bridge)
-		if err != nil {
-			writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox VM create failed: %v", err))
-			return
+		if selectedImage != nil && selectedImage.Format == "template" && selectedImage.TemplateVMID > 0 {
+			liveUPID, err := s.pve.CloneVM(req.Node, selectedImage.TemplateVMID, vmid, req.Name, tenant.ProxmoxPool, req.Storage)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox template clone failed: %v", err))
+				return
+			}
+			upid = liveUPID
+			// Capture values for async post-clone configuration & startup (avoids HTTP timeout & mutex hold).
+			cloneNode, cloneVMID, cloneVCPU, cloneMem, cloneDisk := req.Node, vmid, req.VCPU, req.MemoryGiB, req.DiskGiB
+			cloneBridge, cloneCIUser, cloneNotes := bridge, req.CloudInitUser, req.Notes
+			tplDiskGiB := int(selectedImage.SizeGiB)
+			var pubKeys []string
+			for _, kid := range req.SSHKeyIDs {
+				for _, k := range s.store.data.SSHKeys {
+					if k.ID == kid && k.TenantID == tenant.ID {
+						pubKeys = append(pubKeys, k.PublicKey)
+					}
+				}
+			}
+			go func() {
+				if _, err := s.pve.WaitForTask(cloneNode, liveUPID, 300*time.Second); err != nil {
+					log.Printf("async clone task %s failed: %v", liveUPID, err)
+					return
+				}
+				cfgParams := url.Values{}
+				cfgParams.Set("cores", strconv.Itoa(cloneVCPU))
+				cfgParams.Set("sockets", "1")
+				cfgParams.Set("memory", strconv.Itoa(cloneMem*1024))
+				cfgParams.Set("net0", fmt.Sprintf("virtio,bridge=%s,firewall=1", cloneBridge))
+				if cloneCIUser != "" {
+					cfgParams.Set("ciuser", cloneCIUser)
+				}
+				if len(pubKeys) > 0 {
+					cfgParams.Set("sshkeys", url.QueryEscape(strings.Join(pubKeys, "\n")))
+				}
+				if cloneNotes != "" {
+					cfgParams.Set("description", cloneNotes)
+				}
+				if err := s.pve.UpdateVMConfig(cloneNode, cloneVMID, cfgParams); err != nil {
+					log.Printf("post-clone config error for VM %d: %v", cloneVMID, err)
+				}
+				if cloneDisk > tplDiskGiB && tplDiskGiB > 0 {
+					if _, err := s.pve.ResizeDisk(cloneNode, cloneVMID, "scsi0", fmt.Sprintf("%dG", cloneDisk)); err != nil {
+						log.Printf("post-clone resize error for VM %d: %v", cloneVMID, err)
+					}
+				}
+				if startUPID, err := s.pve.VMPowerAction(cloneNode, cloneVMID, "start"); err != nil {
+					log.Printf("post-clone start error for VM %d: %v", cloneVMID, err)
+				} else {
+					_, _ = s.pve.WaitForTask(cloneNode, startUPID, 60*time.Second)
+				}
+				_ = s.SyncLiveState(true)
+			}()
+		} else {
+			extra := url.Values{}
+			if selectedImage != nil && selectedImage.Format == "iso" && selectedImage.VolID != "" {
+				extra.Set("ide2", selectedImage.VolID+",media=cdrom")
+				extra.Set("boot", "order=ide2;scsi0;net0")
+			}
+			if req.Notes != "" {
+				extra.Set("description", req.Notes)
+			}
+			liveUPID, err := s.pve.CreateVM(req.Node, vmid, req.Name, tenant.ProxmoxPool, req.VCPU, req.MemoryGiB, req.DiskGiB, req.Storage, bridge, extra)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox VM create failed: %v", err))
+				return
+			}
+			upid = liveUPID
+			createNode, createVMID := req.Node, vmid
+			go func() {
+				_, _ = s.pve.VMPowerAction(createNode, createVMID, "start")
+				_ = s.SyncLiveState(true)
+			}()
 		}
-		upid = liveUPID
 	} else {
 		upid = makeUPID(req.Node, "qmcreate", vmid)
 	}
@@ -939,9 +1045,13 @@ func (s *Server) handleCreateVM(w http.ResponseWriter, r *http.Request, sess *Us
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
+	initialStatus := "running"
+	if s.isLiveProxmox() {
+		initialStatus = "provisioning"
+	}
 	vm := VM{
 		ID: fmt.Sprintf("vm-%d", vmid), VMID: vmid, Name: req.Name,
-		TenantID: tenant.ID, ClusterID: cluster.ID, Node: req.Node, Status: "running",
+		TenantID: tenant.ID, ClusterID: cluster.ID, Node: req.Node, Status: initialStatus,
 		OS: osName, ImageID: req.ImageID, Flavor: req.Flavor, VCPU: req.VCPU,
 		Sockets: 1, Cores: req.VCPU, CPUType: "host", MemoryGiB: req.MemoryGiB,
 		BootOrder: "scsi0;ide2;net0", MountedISO: "none",
@@ -1114,12 +1224,16 @@ func (s *Server) handleCloneVM(w http.ResponseWriter, r *http.Request, sess *Use
 		if t := s.findTenantLocked(src.TenantID); t != nil {
 			pool = t.ProxmoxPool
 		}
-		liveUPID, err := s.pve.CloneVM(src.Node, src.VMID, newID, cloneName, pool)
+		liveUPID, err := s.pve.CloneVM(src.Node, src.VMID, newID, cloneName, pool, "")
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
 		upid = liveUPID
+		go func() {
+			_, _ = s.pve.WaitForTask(src.Node, liveUPID, 180*time.Second)
+			_ = s.SyncLiveState(true)
+		}()
 	} else {
 		upid = makeUPID(src.Node, "qmclone", src.VMID)
 	}
@@ -1245,6 +1359,15 @@ func (s *Server) handleConsoleKey(w http.ResponseWriter, r *http.Request, sess *
 	if !s.canAccessTenant(sess, vm.TenantID) || !canWrite(sess) {
 		writeError(w, http.StatusForbidden, "Permission denied")
 		return
+	}
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
+		if err := s.pve.SendConsoleKey(vm.Node, vm.VMID, req.Key); err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox sendkey failed: %v", err))
+			return
+		}
 	}
 	s.store.AddAudit(AuditEvent{
 		TenantID: vm.TenantID, ActorEmail: sess.Email, ActorSub: sess.Sub, Role: sess.Role,
@@ -1460,14 +1583,14 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request, sess
 		Mode    string `json:"mode"`
 	}
 	_ = decodeBody(w, r, &req)
+	s.store.mu.Lock()
+	defer s.store.mu.Unlock()
 	if req.Storage == "" {
-		req.Storage = "pbs-backup-01"
+		req.Storage = s.findBackupStorageLocked()
 	}
 	if req.Mode != "snapshot" && req.Mode != "suspend" && req.Mode != "stop" {
 		req.Mode = "snapshot"
 	}
-	s.store.mu.Lock()
-	defer s.store.mu.Unlock()
 	_, vm := s.findVM(vmID)
 	if vm == nil || !s.canAccessTenant(sess, vm.TenantID) || !canWrite(sess) {
 		writeError(w, http.StatusForbidden, "Permission denied")
@@ -1484,6 +1607,10 @@ func (s *Server) handleCreateBackup(w http.ResponseWriter, r *http.Request, sess
 			return
 		}
 		upid = liveUPID
+		go func() {
+			_, _ = s.pve.WaitForTask(vm.Node, liveUPID, 600*time.Second)
+			_ = s.SyncLiveState(true)
+		}()
 	} else {
 		upid = makeUPID(vm.Node, "vzdump", vm.VMID)
 	}
@@ -1529,10 +1656,12 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request, ses
 		writeError(w, http.StatusForbidden, "Admin permission required")
 		return
 	}
-	var archive string
+	var archive, volid, storage string
 	for _, b := range vm.Backups {
 		if b.ID == bkpID {
 			archive = b.Archive
+			volid = b.VolID
+			storage = b.Storage
 			break
 		}
 	}
@@ -1540,8 +1669,33 @@ func (s *Server) handleRestoreBackup(w http.ResponseWriter, r *http.Request, ses
 		writeError(w, http.StatusNotFound, "Backup not found")
 		return
 	}
+	var upid string
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
+		if volid == "" {
+			volid = fmt.Sprintf("%s:backup/%s", storage, archive)
+		}
+		targetStorage := s.findImageStorageLocked()
+		pool := ""
+		if t := s.findTenantLocked(vm.TenantID); t != nil {
+			pool = t.ProxmoxPool
+		}
+		liveUPID, err := s.pve.RestoreBackup(vm.Node, vm.VMID, volid, targetStorage, pool, true)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox qmrestore failed: %v", err))
+			return
+		}
+		upid = liveUPID
+		go func() {
+			_, _ = s.pve.WaitForTask(vm.Node, liveUPID, 600*time.Second)
+			_ = s.SyncLiveState(true)
+		}()
+	} else {
+		upid = makeUPID(vm.Node, "qmrestore", vm.VMID)
+	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-	upid := makeUPID(vm.Node, "qmrestore", vm.VMID)
 	s.store.AddTask(TaskRecord{
 		UPID: upid, TenantID: vm.TenantID, ClusterID: vm.ClusterID, Node: vm.Node,
 		VMID: vm.ID, VMName: vm.Name, Action: "backup.restore", Status: "ok", Progress: 100,
@@ -1570,9 +1724,13 @@ func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request, sess
 	}
 	next := []VMBackup{}
 	removed := ""
+	removedVolID := ""
+	removedStorage := ""
 	for _, b := range vm.Backups {
 		if b.ID == bkpID {
 			removed = b.Archive
+			removedVolID = b.VolID
+			removedStorage = b.Storage
 			continue
 		}
 		next = append(next, b)
@@ -1580,6 +1738,18 @@ func (s *Server) handleDeleteBackup(w http.ResponseWriter, r *http.Request, sess
 	if removed == "" {
 		writeError(w, http.StatusNotFound, "Backup not found")
 		return
+	}
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
+		if removedVolID == "" {
+			removedVolID = fmt.Sprintf("%s:backup/%s", removedStorage, removed)
+		}
+		if _, err := s.pve.DeleteStorageVolume(vm.Node, removedStorage, removedVolID); err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox backup delete failed: %v", err))
+			return
+		}
 	}
 	vm.Backups = next
 	s.store.AddAudit(AuditEvent{
@@ -1630,6 +1800,65 @@ func (s *Server) handleUpdateHardware(w http.ResponseWriter, r *http.Request, se
 		if err := s.checkQuotaLocked(vm.TenantID, 0, max(0, deltaCPU), max(0, deltaMem), max(0, req.AddDiskGiB)); err != nil {
 			writeError(w, http.StatusUnprocessableEntity, err.Error())
 			return
+		}
+	}
+
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
+		params := url.Values{}
+		if req.VCPU > 0 {
+			sock := vm.Sockets
+			if req.Sockets > 0 {
+				sock = req.Sockets
+			}
+			params.Set("sockets", strconv.Itoa(max(1, sock)))
+			params.Set("cores", strconv.Itoa(max(1, req.VCPU/max(1, sock))))
+		}
+		if req.CPUType != "" {
+			params.Set("cpu", req.CPUType)
+		}
+		if req.MemoryGiB > 0 {
+			params.Set("memory", strconv.Itoa(req.MemoryGiB*1024))
+		}
+		if req.BootOrder != "" {
+			order := strings.TrimPrefix(req.BootOrder, "order=")
+			params.Set("boot", "order="+order)
+		}
+		if req.MountedISO != "" {
+			if req.MountedISO == "none" {
+				params.Set("ide2", "none,media=cdrom")
+			} else {
+				isoVol := req.MountedISO
+				for _, img := range s.store.data.Images {
+					if img.Format == "iso" && (img.Name == req.MountedISO || img.VolID == req.MountedISO) && img.VolID != "" {
+						isoVol = img.VolID
+						break
+					}
+				}
+				params.Set("ide2", isoVol+",media=cdrom")
+			}
+		}
+		if req.AddDiskGiB > 0 {
+			st := req.Storage
+			if st == "" && len(vm.Disks) > 0 {
+				st = vm.Disks[0].Storage
+			}
+			if st == "" {
+				st = s.findImageStorageLocked()
+			}
+			diskKey := fmt.Sprintf("scsi%d", len(vm.Disks))
+			params.Set(diskKey, fmt.Sprintf("%s:%d,discard=on,ssd=1", st, req.AddDiskGiB))
+		}
+		if req.Notes != "" {
+			params.Set("description", req.Notes)
+		}
+		if len(params) > 0 {
+			if err := s.pve.UpdateVMConfig(vm.Node, vm.VMID, params); err != nil {
+				writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox config update failed: %v", err))
+				return
+			}
 		}
 	}
 
@@ -1698,6 +1927,35 @@ func (s *Server) handleUpdateCloudInit(w http.ResponseWriter, r *http.Request, s
 		writeError(w, http.StatusForbidden, "Permission denied")
 		return
 	}
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
+		params := url.Values{}
+		if req.CloudInitUser != "" {
+			params.Set("ciuser", req.CloudInitUser)
+		}
+		if req.SSHKeyIDs != nil {
+			var pubKeys []string
+			for _, kid := range req.SSHKeyIDs {
+				for _, k := range s.store.data.SSHKeys {
+					if k.ID == kid && k.TenantID == vm.TenantID {
+						pubKeys = append(pubKeys, k.PublicKey)
+					}
+				}
+			}
+			if len(pubKeys) > 0 {
+				params.Set("sshkeys", url.QueryEscape(strings.Join(pubKeys, "\n")))
+			}
+		}
+		if len(params) > 0 {
+			if err := s.pve.UpdateVMConfig(vm.Node, vm.VMID, params); err != nil {
+				writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox cloud-init update failed: %v", err))
+				return
+			}
+		}
+		_ = s.pve.RegenerateCloudInit(vm.Node, vm.VMID)
+	}
 	if req.CloudInitUser != "" {
 		vm.CloudInitUser = req.CloudInitUser
 	}
@@ -1721,6 +1979,10 @@ func (s *Server) handleUpdateCloudInit(w http.ResponseWriter, r *http.Request, s
 func (s *Server) handleUpdateVMNetwork(w http.ResponseWriter, r *http.Request, sess *UserSession) {
 	vmID := r.PathValue("id")
 	var req struct {
+		Interface       string `json:"interface"`
+		Bridge          string `json:"bridge"`
+		VLANTag         *int   `json:"vlanTag"`
+		Model           string `json:"model"`
 		Firewall        *bool  `json:"firewall"`
 		LinkUp          *bool  `json:"linkUp"`
 		RateLimit       string `json:"rateLimit"`
@@ -1730,6 +1992,18 @@ func (s *Server) handleUpdateVMNetwork(w http.ResponseWriter, r *http.Request, s
 		writeError(w, http.StatusBadRequest, "Invalid network payload")
 		return
 	}
+	iface := strings.TrimSpace(req.Interface)
+	if iface == "" {
+		iface = "net0"
+	}
+	if !reNetIface.MatchString(iface) {
+		writeError(w, http.StatusBadRequest, "Invalid network interface name (expected net0–net7)")
+		return
+	}
+	if req.VLANTag != nil && (*req.VLANTag < 0 || *req.VLANTag > 4094) {
+		writeError(w, http.StatusBadRequest, "VLAN tag must be 0 (untagged) or 1–4094")
+		return
+	}
 	s.store.mu.Lock()
 	defer s.store.mu.Unlock()
 	_, vm := s.findVM(vmID)
@@ -1737,20 +2011,119 @@ func (s *Server) handleUpdateVMNetwork(w http.ResponseWriter, r *http.Request, s
 		writeError(w, http.StatusForbidden, "Permission denied")
 		return
 	}
-	if len(vm.Networks) > 0 {
+	if s.isLiveProxmox() {
+		if !s.verifyLivePoolLocked(w, r, sess, vm) {
+			return
+		}
+		cfgMap, err := s.pve.GetVMConfig(vm.Node, vm.VMID)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Failed to read VM config: %v", err))
+			return
+		}
+		netSpec := asString(cfgMap, iface)
+		if netSpec == "" {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("Interface %s not found on VM %d", iface, vm.VMID))
+			return
+		}
+		parts := strings.Split(netSpec, ",")
+		kept := []string{}
+		for i, p := range parts {
+			p = strings.TrimSpace(p)
+			if i == 0 && req.Model != "" && allowedNICModels[req.Model] && strings.Contains(p, "=") {
+				kv := strings.SplitN(p, "=", 2)
+				kept = append(kept, req.Model+"="+kv[1])
+				continue
+			}
+			if (req.Bridge != "" && strings.HasPrefix(p, "bridge=")) ||
+				(req.VLANTag != nil && strings.HasPrefix(p, "tag=")) ||
+				(req.Firewall != nil && strings.HasPrefix(p, "firewall=")) ||
+				(req.LinkUp != nil && strings.HasPrefix(p, "link_down=")) ||
+				(req.RateLimit != "" && strings.HasPrefix(p, "rate=")) {
+				continue
+			}
+			kept = append(kept, p)
+		}
+		if req.Bridge != "" {
+			kept = append(kept, "bridge="+strings.TrimSpace(req.Bridge))
+		}
+		if req.VLANTag != nil && *req.VLANTag > 0 {
+			kept = append(kept, "tag="+strconv.Itoa(*req.VLANTag))
+		}
 		if req.Firewall != nil {
-			vm.Networks[0].Firewall = *req.Firewall
+			if *req.Firewall {
+				kept = append(kept, "firewall=1")
+			} else {
+				kept = append(kept, "firewall=0")
+			}
 		}
 		if req.LinkUp != nil {
-			vm.Networks[0].LinkUp = *req.LinkUp
+			if *req.LinkUp {
+				kept = append(kept, "link_down=0")
+			} else {
+				kept = append(kept, "link_down=1")
+			}
 		}
-		if req.RateLimit != "" {
-			vm.Networks[0].RateLimit = req.RateLimit
+		if req.RateLimit != "" && req.RateLimit != "unlimited" {
+			if val := strings.Fields(req.RateLimit); len(val) > 0 {
+				kept = append(kept, "rate="+val[0])
+			}
+		}
+		params := url.Values{}
+		params.Set(iface, strings.Join(kept, ","))
+		if err := s.pve.UpdateVMConfig(vm.Node, vm.VMID, params); err != nil {
+			writeError(w, http.StatusBadGateway, fmt.Sprintf("Proxmox %s update failed: %v", iface, err))
+			return
+		}
+		if updatedCfg, err := s.pve.GetVMConfig(vm.Node, vm.VMID); err == nil {
+			parsed := parseNetSpec(iface, asString(updatedCfg, iface))
+			found := false
+			for i := range vm.Networks {
+				if vm.Networks[i].Interface == iface {
+					parsed.IPv4 = vm.Networks[i].IPv4
+					vm.Networks[i] = parsed
+					found = true
+					break
+				}
+			}
+			if !found {
+				vm.Networks = append(vm.Networks, parsed)
+			}
+		}
+	} else {
+		for i := range vm.Networks {
+			if vm.Networks[i].Interface != iface {
+				continue
+			}
+			if req.Bridge != "" {
+				vm.Networks[i].Bridge = strings.TrimSpace(req.Bridge)
+			}
+			if req.VLANTag != nil {
+				vm.Networks[i].VLANTag = *req.VLANTag
+			}
+			vm.Networks[i].VNet = formatNetVNet(vm.Networks[i].Bridge, vm.Networks[i].VLANTag)
+			if req.Model != "" {
+				vm.Networks[i].Model = req.Model
+			}
+			if req.Firewall != nil {
+				vm.Networks[i].Firewall = *req.Firewall
+			}
+			if req.LinkUp != nil {
+				vm.Networks[i].LinkUp = *req.LinkUp
+			}
+			if req.RateLimit != "" {
+				vm.Networks[i].RateLimit = req.RateLimit
+			}
 		}
 	}
 	if req.FirewallGroupID != "" {
 		vm.FirewallGroupID = req.FirewallGroupID
 	}
+	s.store.AddAudit(AuditEvent{
+		TenantID: vm.TenantID, ActorEmail: sess.Email, ActorSub: sess.Sub, Role: sess.Role,
+		Action: "vm.nic.update", ResourceType: "vm", ResourceID: vm.ID, ResourceName: vm.Name,
+		SourceIP: clientIP(r), Result: "success",
+		Detail: fmt.Sprintf("Updated %s (bridge=%q, vlan=%v)", iface, req.Bridge, req.VLANTag),
+	})
 	if !s.saveOrError(w) {
 		return
 	}
@@ -1795,10 +2168,28 @@ func (s *Server) handleVNCProxy(w http.ResponseWriter, r *http.Request, sess *Us
 	})
 }
 
+func (s *Server) isTaskAllowedForSession(sess *UserSession, upid string) bool {
+	if sess.Role == "super_admin" {
+		return true
+	}
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	for _, t := range s.store.data.Tasks {
+		if t.UPID == upid && s.canAccessTenant(sess, t.TenantID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) handleTaskStatus(w http.ResponseWriter, r *http.Request, sess *UserSession) {
 	node := r.PathValue("node")
 	upid := r.PathValue("upid")
-	if s.cfg.ProxmoxMode == "live" && s.cfg.ProxmoxTokenSecret != "" {
+	if !s.isTaskAllowedForSession(sess, upid) {
+		writeError(w, http.StatusForbidden, "Access denied: task belongs to another project")
+		return
+	}
+	if s.isLiveProxmox() {
 		status, err := s.pve.GetTaskStatus(node, upid)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
@@ -1983,18 +2374,66 @@ func (s *Server) handleCreateTenant(w http.ResponseWriter, r *http.Request, sess
 	writeJSON(w, http.StatusCreated, req)
 }
 
+func (s *Server) handleTaskLog(w http.ResponseWriter, r *http.Request, sess *UserSession) {
+	node := r.PathValue("node")
+	upid := r.PathValue("upid")
+	if !s.isTaskAllowedForSession(sess, upid) {
+		writeError(w, http.StatusForbidden, "Access denied: task log belongs to another project")
+		return
+	}
+	if s.isLiveProxmox() {
+		lines, err := s.pve.GetTaskLog(node, upid, 200)
+		if err != nil {
+			writeError(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"upid": upid, "lines": lines})
+		return
+	}
+	s.store.mu.RLock()
+	defer s.store.mu.RUnlock()
+	for _, t := range s.store.data.Tasks {
+		if t.UPID == upid && s.canAccessTenant(sess, t.TenantID) {
+			writeJSON(w, http.StatusOK, map[string]any{"upid": upid, "lines": t.Log})
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "Task not found")
+}
+
+func (s *Server) handleSyncLive(w http.ResponseWriter, r *http.Request, sess *UserSession) {
+	if !s.isLiveProxmox() {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "mock"})
+		return
+	}
+	if err := s.SyncLiveState(true); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "mode": "live"})
+}
+
 func (s *Server) handleAuditCluster(w http.ResponseWriter, r *http.Request, sess *UserSession) {
 	if sess.Role != "super_admin" {
 		writeError(w, http.StatusForbidden, "Super admin required")
 		return
 	}
 	cid := r.PathValue("id")
-	if s.cfg.ProxmoxMode == "live" && s.cfg.ProxmoxTokenSecret != "" {
+	if s.isLiveProxmox() {
 		audit, err := s.pve.AuditTokenPermissions()
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
 		}
+		s.store.mu.Lock()
+		for i := range s.store.data.Clusters {
+			if s.store.data.Clusters[i].ID == cid || cid == "cls-live" {
+				s.store.data.Clusters[i].TokenAudit = audit
+				s.store.data.Clusters[i].LastSyncAt = time.Now().UTC().Format(time.RFC3339)
+			}
+		}
+		_ = s.store.saveLocked()
+		s.store.mu.Unlock()
 		writeJSON(w, http.StatusOK, audit)
 		return
 	}
@@ -2031,8 +2470,12 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/users", s.requireAuth(s.handleListUsers))
 
 	mux.HandleFunc("GET /api/v1/bootstrap", s.requireAuth(s.handleBootstrap))
+	mux.HandleFunc("POST /api/v1/sync", s.requireAuth(s.handleSyncLive))
 	mux.HandleFunc("GET /api/v1/tasks/{node}/{upid}", s.requireAuth(s.handleTaskStatus))
+	mux.HandleFunc("GET /api/v1/tasks/{node}/{upid}/log", s.requireAuth(s.handleTaskLog))
 	mux.HandleFunc("POST /api/v1/vms", s.requireAuth(s.handleCreateVM))
+	mux.HandleFunc("POST /api/v1/vms/bulk", s.requireAuth(s.handleBulkCreateVMs))
+	mux.HandleFunc("POST /api/v1/vms/bulk-delete", s.requireAuth(s.handleBulkDeleteVMs))
 	mux.HandleFunc("POST /api/v1/vms/{id}/power", s.requireAuth(s.handleVMPower))
 	mux.HandleFunc("POST /api/v1/vms/{id}/clone", s.requireAuth(s.handleCloneVM))
 	mux.HandleFunc("POST /api/v1/vms/{id}/migrate", s.requireAuth(s.handleMigrateVM))
@@ -2042,6 +2485,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/vms/{id}/hardware", s.requireAuth(s.handleUpdateHardware))
 	mux.HandleFunc("PATCH /api/v1/vms/{id}/cloud-init", s.requireAuth(s.handleUpdateCloudInit))
 	mux.HandleFunc("PATCH /api/v1/vms/{id}/network", s.requireAuth(s.handleUpdateVMNetwork))
+	mux.HandleFunc("POST /api/v1/vms/{id}/network/nics", s.requireAuth(s.handleAddVMNIC))
+	mux.HandleFunc("DELETE /api/v1/vms/{id}/network/nics/{iface}", s.requireAuth(s.handleDeleteVMNIC))
 	mux.HandleFunc("POST /api/v1/vms/{id}/snapshots", s.requireAuth(s.handleCreateSnapshot))
 	mux.HandleFunc("POST /api/v1/vms/{id}/snapshots/{snapId}/rollback", s.requireAuth(s.handleRollbackSnapshot))
 	mux.HandleFunc("DELETE /api/v1/vms/{id}/snapshots/{snapId}", s.requireAuth(s.handleDeleteSnapshot))
@@ -2092,15 +2537,33 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if srv.isLiveProxmox() {
+		if err := srv.SyncLiveState(true); err != nil {
+			log.Printf("warning: initial live Proxmox sync failed: %v", err)
+		} else {
+			log.Printf("Initial live Proxmox sync completed (%d clusters, %d VMs, %d images)",
+				len(store.data.Clusters), len(store.data.VMs), len(store.data.Images))
+		}
+	}
+
 	go func() {
 		ticker := time.NewTicker(4 * time.Second)
 		defer ticker.Stop()
+		tickCount := 0
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				store.TickTelemetry()
+				tickCount++
+				if srv.isLiveProxmox() {
+					heavy := tickCount%6 == 0
+					if err := srv.SyncLiveState(heavy); err != nil {
+						log.Printf("live sync error: %v", err)
+					}
+				} else {
+					store.TickTelemetry()
+				}
 			}
 		}
 	}()
@@ -2109,8 +2572,8 @@ func main() {
 		Addr:              ":" + cfg.Port,
 		Handler:           srv.routes(),
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 

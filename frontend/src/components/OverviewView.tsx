@@ -48,14 +48,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const totalRx = runningVMs.reduce((acc, v) => acc + v.netRxMbps, 0).toFixed(1)
   const totalTx = runningVMs.reduce((acc, v) => acc + v.netTxMbps, 0).toFixed(1)
 
-  const seriesLen = Math.max(0, ...runningVMs.map((v) => v.rrdSeries.length))
+  const seriesLen = Math.max(0, ...runningVMs.map((v) => (v.rrdSeries || []).length))
   const fleetSeries = Array.from({ length: seriesLen }, (_, idx) => {
-    const sampleTime = runningVMs.find((v) => v.rrdSeries[idx])?.rrdSeries[idx]?.time || ''
+    const sampleTime = runningVMs.find((v) => (v.rrdSeries || [])[idx])?.rrdSeries[idx]?.time || ''
     let cpuSum = 0
     let rxSum = 0
     let count = 0
     for (const vm of runningVMs) {
-      const p = vm.rrdSeries[idx]
+      const p = (vm.rrdSeries || [])[idx]
       if (!p) continue
       cpuSum += p.cpu
       rxSum += p.netRxMbps

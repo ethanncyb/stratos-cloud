@@ -22,20 +22,24 @@ This file is the single source of truth for any AI coding agent or engineer taki
 .
 ├── backend/
 │   ├── auth.go            # Authentik OIDC (PKCE S256), JWKS RS256/ES256 verification, bcrypt hashing, signed cookies
-│   ├── chatbot.go         # Multi-tenant MCP Streamable HTTP client, NLP/LLM intent router, confirmation store
+│   ├── chatbot.go         # Multi-tenant MCP Streamable HTTP client (with DELETE /mcp cleanup), live result parsing, confirm store
 │   ├── chatbot_test.go    # Tests: chat RBAC, cross-tenant denial, single-use confirm tokens, mock MCP HTTP/SSE
-│   ├── config.go          # Env-driven config loader (defaults: demo auth, local signup on, mock Proxmox, SQLite, MCP on)
-│   ├── console_relay.go   # 5-gate tenant-isolated WebSocket noVNC relay (/api/v1/vms/{id}/vncws) + single-use tickets
+│   ├── config.go          # Env-driven config loader (CA bundle, default/backup storage, bridge, auth, MCP)
+│   ├── console_relay.go   # 5-gate tenant-isolated WS noVNC relay + server-side RFB VNCAuth DES handshake
+│   ├── live_sync.go       # Live Proxmox VE 8/9 cluster/node/storage/template/ISO/bridge/VM/snapshot/backup/RRD/task sync
 │   ├── main.go            # HTTP router, security/CORS middleware, hybrid auth, RBAC, quotas, live Proxmox wiring
 │   ├── models.go          # Shared domain structs (Settings, LocalUser, Tenant, Cluster, VM, VPC, Audit, Task)
-│   ├── proxmox.go         # Proxmox VE REST API v2 client (pool verify, CRUD, snapshot, vzdump, WS dialer)
-│   ├── store.go           # SQLite WAL schema + migrations, atomic saveLocked(), telemetry ticker, seed data
+│   ├── proxmox.go         # Proxmox VE REST API v2 client (CA bundle TLS, full CRUD, snapshots, vzdump/restore, resize, sendkey, task logs)
+│   ├── store.go           # SQLite WAL schema + migrations, atomic saveLocked(), telemetry ticker, mock/live seed data
+│   ├── vm_ops.go          # Bulk create/delete VMs + multi-NIC add/remove & per-NIC VLAN tagging
+│   ├── vm_ops_test.go     # Tests: bulk create, multi-NIC/VLAN add/update/delete, invalid VLAN, bulk delete & cross-tenant block
 │   ├── security_test.go   # Tests: JWT claims, SVG XSS, CORS, RBAC, SQLite, signup/login toggles, WS relay isolation
 │   ├── go.mod / go.sum    # Module: github.com/ethanncyb/stratos-cloud/backend (Go 1.26)
 ├── db/
 │   └── schema.sql         # Reference SQL schema compatible with SQLite WAL and PostgreSQL 16+
 ├── deploy/
-│   └── pve-bootstrap.sh   # Idempotent one-shot Proxmox VE host bootstrap (zero resident daemon)
+│   ├── install-on-pve.sh  # Idempotent turnkey Proxmox VE 8/9 installer (systemd + live MCP + verified TLS)
+│   └── pve-bootstrap.sh   # Idempotent one-shot Proxmox VE least-privilege roles/token/pools bootstrap
 ├── integrations/
 │   └── proxmox-mcp-server/ # Git submodule: ethanncyb/proxmox-mcp-server (374-tool Proxmox MCP server)
 ├── docs/
@@ -138,19 +142,19 @@ Preserve these invariants on every future change:
 ## 5. Known Limitations & Next Engineering Milestones
 
 Completed in this cycle:
-- ✅ **Proxmox control research & zero-daemon host bootstrap**: [`docs/PROXMOX_CONTROL_RESEARCH.md`](docs/PROXMOX_CONTROL_RESEARCH.md) and [`deploy/pve-bootstrap.sh`](deploy/pve-bootstrap.sh).
-- ✅ **Live Proxmox lifecycle wiring**: `CreateVM`, `CloneVM`, `MigrateVM`, `DeleteVM`, `VMPowerAction`, `CreateSnapshot`, `RollbackSnapshot`, `DeleteSnapshot`, `CreateBackup`, `GetTaskStatus`, `EnsurePool`, and `VerifyPoolContainsVM` defense-in-depth guards.
-- ✅ **Tenant-isolated WebSocket console relay**: `/api/v1/vms/{id}/vncws` with 5-gate verification (session, CSWSH origin, tenant RBAC, single-use 45s ticket, live pool membership check).
-- ✅ **Hybrid Authentication**: Self-service Signup + Local Login (bcrypt cost 12 in SQLite `users` table) + Authentik OIDC SSO, with Super Admin live toggles in Platform Settings.
+- ✅ **Proxmox control research & turnkey host installer**: [`docs/PROXMOX_CONTROL_RESEARCH.md`](docs/PROXMOX_CONTROL_RESEARCH.md), [`deploy/pve-bootstrap.sh`](deploy/pve-bootstrap.sh) (5 least-privilege roles including `SDN.Use`, `VM.Backup`, `CloudTemplateUser`), and [`deploy/install-on-pve.sh`](deploy/install-on-pve.sh).
+- ✅ **Live Proxmox VE 8/9 sync & full lifecycle wiring**: `live_sync.go` (zero mock data in live mode), `CreateVM` (template clone + async post-clone config/resize/start), `CloneVM`, `MigrateVM`, `DeleteVM`, `BulkCreateVMs`, `BulkDeleteVMs`, `AddVMNIC`/`DeleteVMNIC`/per-NIC VLAN tagging (`0`–`4094`), `UpdateHardware` (CPU/RAM/ISO/extra disk/notes), `UpdateCloudInit`, `SendConsoleKey`, `CreateSnapshot`/`RollbackSnapshot`/`DeleteSnapshot`, `CreateBackup`/`RestoreBackup`/`DeleteBackup`, `GetTaskStatus`/`GetTaskLog`, and 13-check `AuditTokenPermissions`.
+- ✅ **Embedded `@novnc/novnc` + server-side RFB VNCAuth**: `/api/v1/vms/{id}/vncws` with 5-gate verification and server-side DES VNCAuth handshake so browsers never see `PVEAPIToken` or `PVEVNC` tickets.
+- ✅ **Live `proxmox-mcp-server` integration**: `DELETE /mcp` session cleanup, real live JSON result parsing, `PROXMOX_PROTECTED_VMIDS`, and per-role verification (`161` read / `295` operator / `374` admin tools).
+- ✅ **Frontend code-splitting**: Split into `index`, `novnc`, and `recharts` chunks in `vite.config.ts`.
+- ✅ **Hybrid Authentication**: Self-service Signup (auto-creating isolated Proxmox pool + starter VPC) + Local Login (bcrypt cost 12) + Authentik OIDC SSO.
 
 Remaining HA/scale milestones:
 1. **In-Memory Session Store**: `AuthManager.sessions` is held in process memory (restarting the API logs out active users). For multi-replica HA, persist sessions in SQLite/PostgreSQL or Redis.
-2. **Remaining Live Proxmox Config Calls**: Wire `RestoreBackup`, `UpdateHardware`, `UpdateCloudInit`, `UpdateVMNetwork`, `CreateNetwork`, and `CreateFirewallRule` to `ProxmoxClient` calls, and add UI polling of `GET /api/v1/tasks/{node}/{upid}`.
-3. **Embedded `@novnc/novnc` Canvas**: Attach `@novnc/novnc` directly to the binary WebSocket stream at `/api/v1/vms/{id}/vncws` when `PROXMOX_MODE=live`.
-4. **PostgreSQL Runtime Driver**: SQLite WAL is active today. `db/schema.sql` and the Docker Compose `postgres` profile are ready; add a `pgx` `Store` backend selected by `DB_DRIVER=postgres` for horizontal scaling.
-5. **Incremental SQLite Writes**: `Store.saveLocked()` currently replaces state tables inside a single atomic SQLite transaction (simple and fast for ≤ ~1,000 VMs). Convert hot paths (e.g. `audit_logs`, `tasks`, `vms`) to targeted `INSERT`/`UPDATE`/`DELETE` statements at higher scale.
-6. **Frontend Bundle Splitting**: Vite warns the main chunk is ~800 kB (mainly Recharts). Introduce route-level `React.lazy()` code-splitting and manual chunking in `vite.config.ts`.
-7. **Live Cluster & Tenant CRUD**: Add UI/API endpoints for editing/deleting tenants, inviting/removing members, editing/deleting firewall rules & SSH keys, and registering multiple live Proxmox cluster endpoints from the UI (encrypted token storage).
+2. **Live SDN / Firewall Write APIs**: Wire `CreateNetwork` and `CreateFirewallRule` to Proxmox SDN/firewall APIs.
+3. **PostgreSQL Runtime Driver**: SQLite WAL is active today. `db/schema.sql` and the Docker Compose `postgres` profile are ready; add a `pgx` `Store` backend selected by `DB_DRIVER=postgres` for horizontal scaling.
+4. **Incremental SQLite Writes**: `Store.saveLocked()` currently replaces state tables inside a single atomic SQLite transaction (simple and fast for ≤ ~1,000 VMs). Convert hot paths (e.g. `audit_logs`, `tasks`, `vms`) to targeted `INSERT`/`UPDATE`/`DELETE` statements at higher scale.
+5. **Live Cluster & Tenant CRUD**: Add UI/API endpoints for editing/deleting tenants, inviting/removing members, editing/deleting firewall rules & SSH keys, and registering multiple live Proxmox cluster endpoints from the UI (encrypted token storage).
 
 ---
 

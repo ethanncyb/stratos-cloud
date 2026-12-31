@@ -143,6 +143,8 @@ export interface VMNetwork {
   mac: string
   ipv4: string
   ipv6?: string
+  vlanTag?: number
+  model?: string
   rateLimit: string
   firewall: boolean
   linkUp?: boolean
@@ -161,6 +163,7 @@ export interface VMSnapshot {
 export interface VMBackup {
   id: string
   archive: string
+  volId?: string
   storage: string
   mode: string
   sizeGiB: number
@@ -268,6 +271,7 @@ export interface OSImage {
   format: string
   sizeGiB: number
   storage: string
+  volId?: string
   templateVmid: number
   visibility: string
   tenantId?: string
@@ -327,6 +331,9 @@ export interface UserSession {
 export interface AuthConfigInfo {
   mode: string
   proxmoxMode: string
+  defaultStorage?: string
+  backupStorage?: string
+  defaultBridge?: string
   databaseDriver?: string
   databasePath?: string
   issuerUrl: string

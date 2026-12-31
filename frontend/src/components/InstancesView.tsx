@@ -13,6 +13,7 @@ interface InstancesViewProps {
   onSelectVM: (vmId: string, initialTab?: string) => void
   onPowerVM: (vmId: string, action: string) => Promise<void>
   onDeleteVM: (vmId: string) => Promise<void>
+  onBulkDeleteVMs?: (vmIds: string[]) => Promise<void>
   onLaunch: () => void
 }
 
@@ -25,6 +26,7 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
   onSelectVM,
   onPowerVM,
   onDeleteVM,
+  onBulkDeleteVMs,
   onLaunch,
 }) => {
   const [query, setQuery] = useState('')
@@ -44,7 +46,7 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
         String(vm.vmid).includes(q) ||
         vm.ipAddress.includes(q) ||
         vm.node.toLowerCase().includes(q) ||
-        vm.tags.some((t) => t.toLowerCase().includes(q))
+        (vm.tags || []).some((t) => t.toLowerCase().includes(q))
       )
     })
   }, [vms, query, statusFilter, clusterFilter])
@@ -94,6 +96,19 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
               <button className="btn btn-sm btn-danger" onClick={() => runBulk('stop')}>
                 <Square size={12} /> Stop
               </button>
+              {canAdmin && onBulkDeleteVMs && (
+                <button
+                  id="btn-bulk-delete"
+                  className="btn btn-sm btn-danger"
+                  onClick={async () => {
+                    if (!window.confirm(`Permanently delete ${selected.length} selected virtual machine(s)?`)) return
+                    await onBulkDeleteVMs(selected)
+                    setSelected([])
+                  }}
+                >
+                  <Trash2 size={12} /> Delete ({selected.length})
+                </button>
+              )}
             </>
           )}
           <button id="btn-launch-instance" className="btn btn-primary" disabled={!canWrite} onClick={onLaunch}>
@@ -173,7 +188,7 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                         <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
                           #{vm.vmid} · {vm.os}
                         </span>
-                        {vm.tags.slice(0, 2).map((t) => (
+                        {(vm.tags || []).slice(0, 2).map((t) => (
                           <span key={t} className="tag">{t}</span>
                         ))}
                       </div>
@@ -195,7 +210,7 @@ export const InstancesView: React.FC<InstancesViewProps> = ({
                     </td>
                     <td>
                       <div className="mono" style={{ color: 'var(--text-primary)', fontSize: 11.5 }}>{vm.ipAddress}</div>
-                      <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>{vm.networks[0]?.vnet || 'vmbr0'}</div>
+                      <div className="mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>{(vm.networks || [])[0]?.vnet || 'vmbr0'}</div>
                     </td>
                     <td className="mono">{formatUptime(vm.uptimeSec)}</td>
                     <td style={{ textAlign: 'right' }}>

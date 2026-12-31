@@ -8,22 +8,35 @@ A **multi-tenant cloud console wrapper for Proxmox VE 8/9** inspired by **AWS, G
 
 ## Key Features
 
-- **Standard Cloud Console UX**: Project/Tenant switcher, Dashboard with dual Y-axis CPU/Network metrics, Virtual Machines inventory with search/filters/bulk power controls, Create Instance wizard with live quota checks, Images & ISOs, Snapshots & Backups, Virtual Networks (VPC/SDN), Firewall / Security Groups, SSH Keys, Hypervisor Clusters, Audit Logs, and `⌘K` Command Palette.
-- **Full Proxmox VE VM Control Page**: Live VM screen preview on Summary, dual-mode **noVNC Screen** + interactive **Serial Terminal**, `Ctrl+Alt+Del` / key combos, Fullscreen, `vncproxy` ticket request, Start / Resume / Shutdown / Stop / Reboot / Reset / Pause / Clone / Migrate / Delete, Hardware & ISO mounting, Cloud-Init YAML editor, Snapshot create/rollback/delete, and `vzdump` Backup/Restore.
+- **Standard Cloud Console UX**: Project/Tenant switcher, Dashboard with dual Y-axis CPU/Network metrics, Virtual Machines inventory with search/filters/bulk power & **bulk delete** controls, Create Instance wizard with **bulk template cloning (1–10 VMs)**, **VLAN tagging**, and live quota checks, Images & ISOs (live PVE templates & ISOs), Snapshots & Backups, Virtual Networks (bridges & SDN), Firewall / Security Groups, SSH Keys, Hypervisor Clusters (with storage pools & 13-check ACL audit), Audit Logs, and `⌘K` Command Palette.
+- **Full Proxmox VE VM Control Page**: Live VM screen preview, **embedded `@novnc/novnc` framebuffer** over server-side RFB VNCAuth handshake (`GET /api/v1/vms/{id}/vncws`), `Ctrl+Alt+Del` / `sendkey` combos, Fullscreen, Start / Resume / Shutdown / Stop / Reboot / Reset / Pause / Clone / Migrate / Delete, Hardware & ISO mounting & extra disk attach, Cloud-Init regeneration, **multi-NIC add/edit/remove & per-NIC VLAN tagging (`0`–`4094`)**, Snapshot create/rollback/delete, `vzdump` Backup/Restore/Delete, and live UPID task log viewer.
+- **Live Proxmox VE 8/9 Sync**: In `PROXMOX_MODE=live`, [`backend/live_sync.go`](backend/live_sync.go) continuously syncs real clusters, nodes, storage pools, bridges, SDN VNets, QEMU templates, ISOs, VMs, snapshots, backups, RRD telemetry, guest-agent IPs, and UPID tasks without seeding mock infrastructure. Unassigned host VMs remain read-only under `Host VMs (Unassigned)` (visible only to `super_admin`).
 - **Super Admin Platform Settings**: Upload a custom brand logo (`PNG`, `JPEG`, `WebP`, `GIF` ≤ 1.5 MB) or paste an HTTPS URL, customize **Platform Title**, **Subtitle**, **Login Headline**, **Domain**, **Support Email**, **Session TTL**, and optional **Maintenance Banner** with live preview — persisted in SQLite.
 - **Light / Dark Theme Switcher**: Available on both the login screen and top navigation bar, persisted in `localStorage`.
-- **Hybrid Auth: Local Signup + Authentik SSO**: Supports self-service email/password registration (bcrypt cost 12, auto-provisioning an isolated starter project & VPC) alongside **Authentik OIDC Authorization Code + PKCE (`S256`)** SSO. Super Admins can toggle each method live in Platform Settings or via `.env`.
-- **Tenant-Isolated WebSocket Console Relay**: `/api/v1/vms/{id}/vncws` enforces 5 security gates (valid signed session, CSWSH Origin check, tenant RBAC, single-use 45s ticket bound to user/session/VM, and live Proxmox pool verification) — browsers never see `PVEAPIToken` or raw Proxmox credentials.
-- **AI Copilot Chatbot (`ethanncyb/proxmox-mcp-server` Submodule)**: Built-in **Stratos Copilot** slide-over drawer (`Copilot (MCP)` button) integrated with [`integrations/proxmox-mcp-server`](integrations/proxmox-mcp-server) (374 Proxmox MCP tools over Streamable HTTP with per-role tokens `read`/`operator`/`admin`). Works out-of-the-box via a zero-key NLP command router or optional OpenAI-compatible LLM (`CHAT_LLM_BASE_URL`), with strict tenant isolation, RBAC enforcement, audit logging, and confirmation cards for destructive actions.
-- **Zero-Ops Proxmox Integration**: Uses Proxmox VE REST API v2 directly (no custom root host daemon required) plus an idempotent one-shot bootstrap script [`deploy/pve-bootstrap.sh`](deploy/pve-bootstrap.sh).
-- **Zero-Ops Database**: Pure-Go, CGO-free **SQLite (WAL mode)** by default (`data/platform.db`), plus a portable **PostgreSQL 16** schema and Docker Compose HA profile.
+- **Hybrid Auth: Local Signup + Authentik SSO**: Supports self-service email/password registration (bcrypt cost 12, auto-provisioning an isolated starter project, Proxmox resource pool, and starter VPC) alongside **Authentik OIDC Authorization Code + PKCE (`S256`)** SSO. Super Admins can toggle each method live in Platform Settings or via `.env`.
+- **Tenant-Isolated WebSocket Console Relay**: `/api/v1/vms/{id}/vncws` enforces 5 security gates (valid signed session, CSWSH Origin check, tenant RBAC, single-use 45s ticket bound to user/session/VM, and live Proxmox pool verification) and performs Proxmox's DES VNCAuth handshake server-side — browsers never see `PVEAPIToken` or `PVEVNC` tickets.
+- **AI Copilot Chatbot (`ethanncyb/proxmox-mcp-server` Submodule)**: Built-in **Stratos Copilot** slide-over drawer integrated with [`integrations/proxmox-mcp-server`](integrations/proxmox-mcp-server) (`161` read / `295` operator / `374` admin tools over Streamable HTTP with `DELETE /mcp` session cleanup and `PROXMOX_PROTECTED_VMIDS` guards). Returns live MCP responses with strict tenant isolation, RBAC enforcement, audit logging, and single-use confirmation cards for destructive actions.
+- **Turnkey Proxmox Host Installer & Zero-Ops DB**: Install natively on any Proxmox VE 8/9 host via [`deploy/install-on-pve.sh`](deploy/install-on-pve.sh) (systemd services + verified TLS via `/etc/pve/pve-root-ca.pem`) or run via Docker Compose with embedded **SQLite (WAL mode)**.
 - **Security Hardened**: Same-origin CORS default (`ALLOWED_ORIGIN` allowlist), `HttpOnly` `SameSite=Lax` signed cookies, anti-SVG-XSS logo validation, security response headers (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`), HTTP timeouts, and graceful shutdown.
 
 ---
 
 ## Quick Start
 
-### Docker Compose (Recommended)
+### Bare-Metal Proxmox VE 8/9 Host (Turnkey Installer)
+
+Run directly on a Proxmox VE node as root:
+
+```bash
+git clone --recurse-submodules https://github.com/ethanncyb/stratos-cloud.git
+cd stratos-cloud
+sudo bash deploy/install-on-pve.sh pool-prod-core pool-eng-platform pool-analytics-stage
+# Open http://<pve-host-ip>:8080
+```
+
+This idempotently installs build runtimes if missing, creates least-privilege PVE roles and a `privsep=1` API token via [`deploy/pve-bootstrap.sh`](deploy/pve-bootstrap.sh), protects existing non-template VMIDs in `PROXMOX_PROTECTED_VMIDS`, builds the Go API, React/noVNC frontend, and MCP Python venv, generates `.env` (`chmod 600`), and enables `stratos-cloud.service` and `proxmox-mcp-server.service`.
+
+### Docker Compose
 
 ```bash
 cp .env.example .env
@@ -54,8 +67,8 @@ Demo mode provides 4 one-click personas (`Super Admin`, `Project Admin`, `Operat
 
 ## Status & Production Roadmap
 
-- **Ready Today**: Complete multi-tenant UI, RBAC & quota enforcement, SQLite persistence (`users`, `platform_settings`, tenants, VMs, audit logs), Super Admin branding & auth toggles, Light/Dark themes, **self-service Signup + Local Login + Authentik OIDC PKCE/JWKS SSO**, **tenant-isolated WebSocket noVNC relay (`/api/v1/vms/{id}/vncws`)**, **live `ProxmoxClient` lifecycle wiring** (`CreateVM`, `CloneVM`, `MigrateVM`, `DeleteVM`, power actions, snapshot create/rollback/delete, `vzdump` backup, UPID task status, `EnsurePool`, `VerifyPoolContainsVM`), and **`deploy/pve-bootstrap.sh`** host onboarding script.
-- **Planned Next (Scale / HA)**: Embed `@novnc/novnc` binary framebuffer canvas on top of the live WS relay, move sessions from memory to DB/Redis for multi-replica HA, wire remaining config endpoints (`UpdateHardware`, `UpdateCloudInit`, `UpdateVMNetwork`, SDN/firewall sync), add a runtime `pgx` PostgreSQL driver, and add route-level frontend code splitting. See [`AGENTS.md`](AGENTS.md#5-known-limitations--next-engineering-milestones) for details.
+- **Ready Today**: Complete multi-tenant UI, RBAC & quota enforcement, SQLite persistence, Super Admin branding & auth toggles, Light/Dark themes, **Hybrid Signup + Local Login + Authentik OIDC PKCE/JWKS SSO**, **live Proxmox VE 8/9 sync** (`clusters`, `nodes`, `storage`, `templates`, `ISOs`, `bridges`, `SDN`, `VMs`, `snapshots`, `backups`, `RRD`, `guest-agent IPs`, `UPID task logs`), **bulk template cloning & bulk removal**, **multi-NIC add/edit/remove & per-NIC VLAN tagging (`0`–`4094`)**, **live `@novnc/novnc` framebuffer over server-side RFB VNCAuth WebSocket relay**, **live 374-tool `proxmox-mcp-server` Copilot integration**, and **`deploy/install-on-pve.sh`** turnkey Proxmox VE installer.
+- **Planned Next (Scale / HA)**: Move sessions from memory to DB/Redis for multi-replica HA, wire live `CreateNetwork`/`CreateFirewallRule` to Proxmox SDN/firewall APIs, add a runtime `pgx` PostgreSQL driver, and add UI CRUD for editing/deleting tenants & cluster endpoints. See [`AGENTS.md`](AGENTS.md#5-known-limitations--next-engineering-milestones) for details.
 
 ---
 

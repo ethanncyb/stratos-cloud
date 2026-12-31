@@ -101,6 +101,16 @@ export const api = {
   createVM: (payload: Record<string, unknown>, tenantId?: string) =>
     req<VM>('/api/v1/vms', { method: 'POST', body: JSON.stringify(payload) }, tenantId),
 
+  bulkCreateVMs: (payload: Record<string, unknown>, tenantId?: string) =>
+    req<{ count: number; created: VM[] }>('/api/v1/vms/bulk', { method: 'POST', body: JSON.stringify(payload) }, tenantId),
+
+  bulkDeleteVMs: (vmIds: string[], tenantId?: string) =>
+    req<{ deleted: string[]; errors: Array<{ vmId: string; error: string }> }>(
+      '/api/v1/vms/bulk-delete',
+      { method: 'POST', body: JSON.stringify({ vmIds, force: true }) },
+      tenantId
+    ),
+
   powerVM: (vmId: string, action: string, tenantId?: string) =>
     req<VM>(`/api/v1/vms/${vmId}/power`, { method: 'POST', body: JSON.stringify({ action }) }, tenantId),
 
@@ -124,6 +134,12 @@ export const api = {
 
   updateVMNetwork: (vmId: string, payload: Record<string, unknown>, tenantId?: string) =>
     req<VM>(`/api/v1/vms/${vmId}/network`, { method: 'PATCH', body: JSON.stringify(payload) }, tenantId),
+
+  addVMNIC: (vmId: string, payload: Record<string, unknown>, tenantId?: string) =>
+    req<VM>(`/api/v1/vms/${vmId}/network/nics`, { method: 'POST', body: JSON.stringify(payload) }, tenantId),
+
+  deleteVMNIC: (vmId: string, iface: string, tenantId?: string) =>
+    req<VM>(`/api/v1/vms/${vmId}/network/nics/${encodeURIComponent(iface)}`, { method: 'DELETE' }, tenantId),
 
   createSnapshot: (vmId: string, payload: { name: string; description: string; includeRam: boolean }, tenantId?: string) =>
     req<VM>(`/api/v1/vms/${vmId}/snapshots`, { method: 'POST', body: JSON.stringify(payload) }, tenantId),
@@ -164,6 +180,13 @@ export const api = {
 
   auditCluster: (clusterId: string) =>
     req<TokenAudit>(`/api/v1/clusters/${clusterId}/audit`, { method: 'POST' }),
+
+  syncLive: () => req<{ ok: boolean; mode: string }>('/api/v1/sync', { method: 'POST' }),
+
+  taskLog: (node: string, upid: string) =>
+    req<{ upid: string; lines: string[] }>(
+      `/api/v1/tasks/${encodeURIComponent(node)}/${encodeURIComponent(upid)}/log`
+    ),
 
   chatStatus: (tenantId?: string) => req<ChatStatus>('/api/v1/chat/status', {}, tenantId),
 

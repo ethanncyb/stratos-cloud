@@ -13,7 +13,28 @@ This guide covers deploying **Stratos Cloud** (a multi-tenant AWS/GCP/OCI-style 
 
 ---
 
-## 2. Quick Start with Docker Compose (Recommended)
+## 2. Quick Start Options
+
+### Option A: Turnkey Bare-Metal Install on Proxmox VE 8/9 (Recommended)
+
+Run directly on a Proxmox VE node as `root`:
+
+```bash
+git clone --recurse-submodules https://github.com/ethanncyb/stratos-cloud.git
+cd stratos-cloud
+sudo bash deploy/install-on-pve.sh pool-prod-core pool-eng-platform pool-analytics-stage
+```
+
+The script idempotently installs build dependencies (`go`, `node 22`, `uv`, `git`, `jq`), creates the least-privilege `privsep=1` API token and pools via `deploy/pve-bootstrap.sh`, protects all pre-existing VMs in `PROXMOX_PROTECTED_VMIDS`, builds backend/frontend/MCP venv, writes `.env` (`chmod 600`) with verified TLS (`PROXMOX_CA_BUNDLE=/etc/pve/pve-root-ca.pem`), and starts both `stratos-cloud.service` and `proxmox-mcp-server.service`.
+
+Check service status & health:
+```bash
+systemctl status stratos-cloud proxmox-mcp-server
+curl http://127.0.0.1:8080/api/v1/health
+curl http://127.0.0.1:8811/healthz
+```
+
+### Option B: Docker Compose
 
 ```bash
 # 1. Copy environment template
@@ -43,16 +64,20 @@ scp deploy/pve-bootstrap.sh root@pve-node-01:/tmp/
 ssh root@pve-node-01 "bash /tmp/pve-bootstrap.sh pool-prod-core pool-eng-platform pool-analytics-stage"
 ```
 
-Or run the equivalent `pveum` commands manually:
+Or run the equivalent `pveum` commands manually — see [`docs/PROXMOX_SETUP.md`](docs/PROXMOX_SETUP.md) for the complete 5-role least-privilege ACL setup (`CloudPlatform`, `CloudStorage`, `CloudPoolManager`, `CloudNetworkUser`, `CloudTemplateUser`).
 
 ```bash
-# Create least-privilege role (PVE 9 replaces VM.Monitor with VM.GuestAgent.Audit)
+# Quick reference (full details in docs/PROXMOX_SETUP.md):
 pveum role add CloudPlatform -privs "\
-  Sys.Audit Pool.Audit VM.Audit VM.Allocate VM.Clone VM.Config.CPU \
-  VM.Config.Memory VM.Config.Disk VM.Config.Network VM.Config.Cloudinit \
-  VM.Config.Options VM.PowerMgmt VM.Snapshot VM.Snapshot.Rollback \
-  VM.Console VM.GuestAgent.Audit Datastore.AllocateSpace \
-  Datastore.Audit SDN.Audit SDN.Use"
+  Sys.Audit Pool.Audit VM.Audit VM.Allocate VM.Backup VM.Clone \
+  VM.Config.CDROM VM.Config.CPU VM.Config.Memory VM.Config.Disk \
+  VM.Config.HWType VM.Config.Network VM.Config.Cloudinit VM.Config.Options \
+  VM.Migrate VM.PowerMgmt VM.Snapshot VM.Snapshot.Rollback VM.Console \
+  VM.GuestAgent.Audit Datastore.AllocateSpace Datastore.Audit SDN.Audit SDN.Use"
+pveum role add CloudStorage -privs "Datastore.Audit Datastore.AllocateSpace"
+pveum role add CloudPoolManager -privs "Pool.Audit Pool.Allocate"
+pveum role add CloudNetworkUser -privs "SDN.Audit SDN.Use"
+pveum role add CloudTemplateUser -privs "VM.Audit VM.Clone"
 
 # Create service user and privilege-separated token
 pveum user add cloudplatform@pve --comment "Stratos Cloud Multi-Tenant Wrapper"
@@ -64,23 +89,33 @@ pveum pool add pool-prod-core
 pveum pool add pool-eng-platform
 pveum pool add pool-analytics-stage
 
-# Grant read visibility at cluster root to BOTH user and token (privsep=1 intersection)
+# Bind ACLs to BOTH user and token (privsep=1 intersection)
 pveum acl modify / -user cloudplatform@pve -role PVEAuditor
 pveum acl modify / -token cloudplatform@pve!api -role PVEAuditor
+pveum acl modify /storage -user cloudplatform@pve -role CloudStorage
+pveum acl modify /storage -token cloudplatform@pve!api -role CloudStorage
+pveum acl modify /pool -user cloudplatform@pve -role CloudPoolManager
+pveum acl modify /pool -token cloudplatform@pve!api -role CloudPoolManager
+pveum acl modify /sdn -user cloudplatform@pve -role CloudNetworkUser
+pveum acl modify /sdn -token cloudplatform@pve!api -role CloudNetworkUser
 
-# Grant full VM management ONLY inside each tenant pool
 for POOL in pool-prod-core pool-eng-platform pool-analytics-stage; do
   pveum acl modify "/pool/${POOL}" -user cloudplatform@pve -role CloudPlatform
   pveum acl modify "/pool/${POOL}" -token cloudplatform@pve!api -role CloudPlatform
 done
 ```
 
-Update `.env`:
+Update `.env` (prefer `PROXMOX_CA_BUNDLE` over skipping TLS verification):
 ```env
 PROXMOX_MODE=live
-PROXMOX_URL=https://pve-usw.your-domain:8006
+PROXMOX_URL=https://127.0.0.1:8006
 PROXMOX_TOKEN_ID=cloudplatform@pve!api
 PROXMOX_TOKEN_SECRET=<your-token-secret>
+PROXMOX_CA_BUNDLE=/etc/pve/pve-root-ca.pem
+PROXMOX_TLS_SKIP_VERIFY=false
+PROXMOX_DEFAULT_STORAGE=fast-nvme
+PROXMOX_BACKUP_STORAGE=hdd-ext4-5tb
+PROXMOX_DEFAULT_BRIDGE=vmbr0
 ```
 
 ---
@@ -167,7 +202,7 @@ server {
 
 Stratos Cloud includes [`ethanncyb/proxmox-mcp-server`](https://github.com/ethanncyb/proxmox-mcp-server) as a git submodule at `integrations/proxmox-mcp-server` (clone with `git clone --recurse-submodules`, or run `git submodule update --init --recursive`).
 
-Out of the box, **Stratos Copilot** works with **zero external services or API keys** using its built-in tenant-scoped NLP command router. To connect the live 374-tool MCP Streamable HTTP server:
+Out of the box, **Stratos Copilot** works with **zero external services or API keys** using its built-in tenant-scoped NLP command router. To connect the live 374-tool MCP Streamable HTTP server (configured automatically by `deploy/install-on-pve.sh` on bare-metal Proxmox hosts, or via Docker Compose):
 
 ```bash
 # 1. Generate 3 distinct per-role tokens (>= 16 chars each) in .env
@@ -175,6 +210,8 @@ MCP_AUTH_TOKEN_READ=$(openssl rand -hex 24)
 MCP_AUTH_TOKEN_OPERATOR=$(openssl rand -hex 24)
 MCP_AUTH_TOKEN_ADMIN=$(openssl rand -hex 24)
 MCP_SERVER_URL=http://proxmox-mcp-server:8811/mcp
+# Optional: protect existing VMIDs from accidental MCP mutations
+PROXMOX_PROTECTED_VMIDS=1000,1001,9000,9001
 
 # 2. Start the optional internal MCP container (never exposed publicly)
 docker compose --profile mcp up --build -d

@@ -277,7 +277,7 @@ export const ChatBotPanel: React.FC<ChatBotPanelProps> = ({
         <div className="chat-meta-bar">
           <Sparkles size={11} />
           <span>
-            Sub-repo: <code>ethanncyb/proxmox-mcp-server</code> v{status?.mcpVersion || '3.1.3'} ·{' '}
+            Sub-repo: <code>ethanncyb/proxmox-mcp-server</code> v{status?.mcpVersion || '3.1.3'} ({status?.mcpTotalTools || 374} tools) ·{' '}
             {status?.assistantMode === 'llm' ? `LLM (${status.llmModel})` : 'Built-in NLP Router'}
           </span>
         </div>

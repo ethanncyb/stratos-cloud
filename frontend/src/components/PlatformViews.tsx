@@ -386,6 +386,30 @@ export const ClustersView: React.FC<{
                   </div>
                 </div>
               </div>
+
+              {c.storagePools && c.storagePools.length > 0 && (
+                <div style={{ marginTop: 14 }}>
+                  <div className="eyebrow" style={{ marginBottom: 8 }}>STORAGE POOLS</div>
+                  <div className="table-scroll" style={{ border: '1px solid var(--border-subtle)', borderRadius: 2 }}>
+                    <table className="data-table">
+                      <thead><tr><th>Pool</th><th>Type</th><th>Content</th><th>Used / Total</th><th>Free</th><th>Shared</th><th>Status</th></tr></thead>
+                      <tbody>
+                        {c.storagePools.map((sp) => (
+                          <tr key={sp.name}>
+                            <td className="mono" style={{ color: 'var(--text-heading)' }}>{sp.name}</td>
+                            <td className="mono">{sp.type}</td>
+                            <td className="mono" style={{ fontSize: 10.5 }}>{sp.content}</td>
+                            <td className="mono">{sp.usedGiB} / {sp.totalGiB} GiB</td>
+                            <td className="mono">{Math.max(0, sp.totalGiB - sp.usedGiB)} GiB</td>
+                            <td><span className="tag">{sp.shared ? 'SHARED' : 'LOCAL'}</span></td>
+                            <td><StatusBadge status={sp.available ? 'online' : 'offline'} /></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         ))}

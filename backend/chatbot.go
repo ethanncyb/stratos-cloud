@@ -166,7 +166,7 @@ func NewMCPClient(cfg Config) *MCPClient {
 		tokenRead:     cfg.MCPAuthTokenRead,
 		tokenOperator: cfg.MCPAuthTokenOperator,
 		tokenAdmin:    cfg.MCPAuthTokenAdmin,
-		httpClient:    &http.Client{Timeout: 15 * time.Second},
+		httpClient:    &http.Client{Timeout: 60 * time.Second},
 	}
 }
 
@@ -297,6 +297,26 @@ func (m *MCPClient) rpcPost(ctx context.Context, role, sessionID string, payload
 	return out, nextSess, nil
 }
 
+// closeSession sends a best-effort DELETE /mcp to release server-side session state.
+func (m *MCPClient) closeSession(ctx context.Context, role, sessionID string) {
+	if sessionID == "" || m.serverURL == "" {
+		return
+	}
+	delCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(delCtx, http.MethodDelete, m.serverURL, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Mcp-Session-Id", sessionID)
+	if tok := m.tokenForRole(role); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	if resp, err := m.httpClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+}
+
 // CallTool performs an MCP Streamable HTTP session handshake and calls a single tool using
 // the bearer token scoped to the caller's role (read, operator, or admin).
 func (m *MCPClient) CallTool(ctx context.Context, role, toolName string, args map[string]any) (string, error) {
@@ -320,6 +340,7 @@ func (m *MCPClient) CallTool(ctx context.Context, role, toolName string, args ma
 	if err != nil {
 		return "", err
 	}
+	defer m.closeSession(ctx, role, sessID)
 
 	// Best-effort initialized notification
 	_, _, _ = m.rpcPost(ctx, role, sessID, map[string]any{
@@ -386,6 +407,11 @@ func (m *MCPClient) ListTools(ctx context.Context, role string) ([]string, error
 	if err != nil {
 		return nil, err
 	}
+	defer m.closeSession(ctx, role, sessID)
+	_, _, _ = m.rpcPost(ctx, role, sessID, map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "notifications/initialized",
+	})
 	listID := m.reqSeq.Add(1)
 	resp, _, err := m.rpcPost(ctx, role, sessID, map[string]any{
 		"jsonrpc": "2.0",
@@ -428,6 +454,13 @@ func (s *Server) handleChatStatus(w http.ResponseWriter, r *http.Request, sess *
 			allowedTools++
 		}
 	}
+	totalTools := 374
+	if mcpConnected {
+		if liveTools, err := s.mcp.ListTools(ctx, role); err == nil && len(liveTools) > 0 {
+			totalTools = len(liveTools)
+			allowedTools = len(liveTools)
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"enabled":         s.cfg.MCPEnabled,
@@ -437,7 +470,7 @@ func (s *Server) handleChatStatus(w http.ResponseWriter, r *http.Request, sess *
 		"mcpRepo":         mcpSubmoduleRepo,
 		"mcpSubmodule":    mcpSubmodulePath,
 		"mcpVersion":      mcpServerVersion,
-		"mcpTotalTools":   374,
+		"mcpTotalTools":   totalTools,
 		"effectiveRole":   role,
 		"allowedCoreTool": allowedTools,
 		"assistantMode":   mode,
@@ -707,6 +740,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 			writeError(w, http.StatusForbidden, err.Error())
 			return
 		}
+		if !s.canAccessTenant(sess, act.tenantID) {
+			writeError(w, http.StatusForbidden, "Project access denied for confirmed action")
+			return
+		}
 		intent = parsedIntent{Intent: act.intent, Target: act.VMID, Extra: act.extra}
 		confirmed = true
 	} else {
@@ -810,7 +847,32 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 		s.store.mu.RUnlock()
 
 		args := map[string]any{"pool": poolName}
-		_, _ = callLiveMCP("get_cluster_resources", map[string]any{"type": "vm"})
+		if mcpConnected {
+			if raw, ok := callLiveMCP("get_cluster_resources", map[string]any{"type": "vm"}); ok {
+				var env struct {
+					Data []map[string]any `json:"data"`
+				}
+				if json.Unmarshal([]byte(raw), &env) == nil && len(env.Data) > 0 {
+					liveLines := []string{}
+					for _, item := range env.Data {
+						if asInt(item, "template") == 1 {
+							continue
+						}
+						itemPool := asString(item, "pool")
+						if poolName != "" && itemPool != poolName {
+							continue
+						}
+						if poolName == "" && itemPool != "" {
+							continue
+						}
+						liveLines = append(liveLines, fmt.Sprintf("- **%s** (`#%d`, `%s`) — `%s` · %d vCPU / %d GiB · CPU %.1f%%",
+							asString(item, "name"), asInt(item, "vmid"), asString(item, "node"), asString(item, "status"),
+							asInt(item, "maxcpu"), int(bytesToGiB(asFloat(item, "maxmem"))), asFloat(item, "cpu")*100))
+					}
+					lines = liveLines
+				}
+			}
+		}
 		actions = append(actions, ChatToolResult{
 			Tool: "list_vms", Status: "ok", Source: source, Role: effRole, Args: args,
 			Summary: fmt.Sprintf("Listed %d VMs in %s", len(lines), poolName), DurationMs: time.Since(start).Milliseconds(),
@@ -858,7 +920,22 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 			}
 		}
 		s.store.mu.RUnlock()
-		_, _ = callLiveMCP("get_cluster_status", map[string]any{})
+		if mcpConnected {
+			if raw, ok := callLiveMCP("list_nodes", map[string]any{}); ok {
+				var env struct {
+					Data []map[string]any `json:"data"`
+				}
+				if json.Unmarshal([]byte(raw), &env) == nil && len(env.Data) > 0 {
+					liveLines := []string{}
+					for _, n := range env.Data {
+						liveLines = append(liveLines, fmt.Sprintf("- **%s** — `%s` · CPU %.1f%% (%d cores) · RAM %.1f/%.1f GB",
+							asString(n, "node"), asString(n, "status"), asFloat(n, "cpu")*100, asInt(n, "maxcpu"),
+							bytesToGiB(asFloat(n, "mem")), bytesToGiB(asFloat(n, "maxmem"))))
+					}
+					lines = liveLines
+				}
+			}
+		}
 		actions = append(actions, ChatToolResult{
 			Tool: "get_cluster_status", Status: "ok", Source: source, Role: effRole,
 			Summary: "Inspected cluster quorum and hypervisor nodes", DurationMs: time.Since(start).Milliseconds(),
@@ -878,6 +955,21 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 			}
 		}
 		s.store.mu.RUnlock()
+		if mcpConnected {
+			if raw, ok := callLiveMCP("list_storage", map[string]any{}); ok {
+				var env struct {
+					Data []map[string]any `json:"data"`
+				}
+				if json.Unmarshal([]byte(raw), &env) == nil && len(env.Data) > 0 {
+					liveLines := []string{}
+					for _, sp := range env.Data {
+						liveLines = append(liveLines, fmt.Sprintf("- **%s** (`%s`, %s)",
+							asString(sp, "storage"), asString(sp, "type"), asString(sp, "content")))
+					}
+					lines = liveLines
+				}
+			}
+		}
 		actions = append(actions, ChatToolResult{
 			Tool: "list_storage", Status: "ok", Source: source, Role: effRole,
 			Summary: fmt.Sprintf("Listed %d storage pools", len(lines)), DurationMs: time.Since(start).Milliseconds(),
@@ -940,7 +1032,21 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 			vCopy := *vm
 			s.store.mu.Unlock()
 			args := map[string]any{"node": vCopy.Node, "vmid": vCopy.VMID}
-			_, _ = callLiveMCP("get_vm_status", args)
+			if mcpConnected {
+				if raw, ok := callLiveMCP("get_vm_status", args); ok {
+					var env struct {
+						Data map[string]any `json:"data"`
+					}
+					if json.Unmarshal([]byte(raw), &env) == nil && env.Data != nil {
+						vCopy.Status = firstNonEmpty(asString(env.Data, "status"), vCopy.Status)
+						vCopy.CPUUsagePct = round1(asFloat(env.Data, "cpu") * 100)
+						if mm := asFloat(env.Data, "maxmem"); mm > 0 {
+							vCopy.MemUsagePct = round1((asFloat(env.Data, "mem") / mm) * 100)
+						}
+						vCopy.UptimeSec = asInt64(env.Data, "uptime")
+					}
+				}
+			}
 			actions = append(actions, ChatToolResult{
 				Tool: "get_vm_status", Status: "ok", Source: source, Role: effRole, Args: args,
 				Summary: fmt.Sprintf("VM %s is %s", vCopy.Name, vCopy.Status), DurationMs: time.Since(start).Milliseconds(),
@@ -955,7 +1061,27 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 			vCopy := *vm
 			s.store.mu.Unlock()
 			args := map[string]any{"node": vCopy.Node, "vmid": vCopy.VMID}
-			_, _ = callLiveMCP("list_vm_snapshots", args)
+			if mcpConnected {
+				if raw, ok := callLiveMCP("list_vm_snapshots", args); ok {
+					var env struct {
+						Data []map[string]any `json:"data"`
+					}
+					if json.Unmarshal([]byte(raw), &env) == nil {
+						liveSnaps := []VMSnapshot{}
+						for _, rs := range env.Data {
+							snName := asString(rs, "name")
+							if snName == "" || snName == "current" {
+								continue
+							}
+							liveSnaps = append(liveSnaps, VMSnapshot{
+								ID: snName, Name: snName, Description: asString(rs, "description"),
+								IncludeRAM: asInt(rs, "vmstate") == 1, CreatedBy: "proxmox",
+							})
+						}
+						vCopy.Snapshots = liveSnaps
+					}
+				}
+			}
 			actions = append(actions, ChatToolResult{
 				Tool: "list_vm_snapshots", Status: "ok", Source: source, Role: effRole, Args: args,
 				Summary: fmt.Sprintf("Found %d snapshots", len(vCopy.Snapshots)), DurationMs: time.Since(start).Milliseconds(),
@@ -1023,6 +1149,37 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 			})
 			reply = fmt.Sprintf("Please confirm before I run **`%s`** on **%s**:", intent.Intent, vName)
 			break
+		}
+
+		// Defense-in-depth: in live Proxmox mode, re-verify VMID belongs to tenant's pool
+		// directly against Proxmox VE before dispatching ANY mutating MCP tool.
+		if s.isLiveProxmox() {
+			tenant := s.findTenantLocked(vm.TenantID)
+			if tenant == nil || tenant.ProxmoxPool == "" {
+				s.auditChat(vm.TenantID, sess, "chat.tool.denied", vm.ID, vm.Name, "denied",
+					"Project has no assigned Proxmox resource pool", ip)
+				_ = s.store.saveLocked()
+				s.store.mu.Unlock()
+				actions = append(actions, ChatToolResult{
+					Tool: intent.Intent, Status: "denied", Source: source, Role: effRole,
+					Summary: "No Proxmox resource pool assigned to project", DurationMs: time.Since(start).Milliseconds(),
+				})
+				reply = "Access denied: this project has no assigned Proxmox resource pool."
+				break
+			}
+			inPool, err := s.pve.VerifyPoolContainsVM(tenant.ProxmoxPool, vm.VMID)
+			if err != nil || !inPool {
+				s.auditChat(vm.TenantID, sess, "chat.tool.denied", vm.ID, vm.Name, "denied",
+					fmt.Sprintf("Live pool check failed before MCP '%s': VMID %d not in %s", intent.Intent, vm.VMID, tenant.ProxmoxPool), ip)
+				_ = s.store.saveLocked()
+				s.store.mu.Unlock()
+				actions = append(actions, ChatToolResult{
+					Tool: intent.Intent, Status: "denied", Source: source, Role: effRole,
+					Summary: "Live Proxmox pool verification failed", DurationMs: time.Since(start).Milliseconds(),
+				})
+				reply = "Access denied: VM is not a member of your project's Proxmox resource pool."
+				break
+			}
 		}
 
 		// Execute the approved tool against live MCP (if connected) + Proxmox/Store
@@ -1119,8 +1276,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 			}
 			reply = fmt.Sprintf("Rolled back **%s** (`#%d`) to snapshot **`%s`**.", vm.Name, vm.VMID, intent.Extra)
 		case "backup_vm":
-			args["storage"] = "pbs-backup-01"
+			bkpStorage := s.findBackupStorageLocked()
+			args["storage"] = bkpStorage
 			args["mode"] = "snapshot"
+			args["compress"] = "zstd"
 			if mcpConnected {
 				_, executed = callLiveMCP("backup_vm", args)
 			}
@@ -1131,10 +1290,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 			archive := fmt.Sprintf("vzdump-qemu-%d-%s.vma.zst", vm.VMID, time.Now().UTC().Format("2006_01_02-15_04"))
 			vm.Backups = append([]VMBackup{{
 				ID: fmt.Sprintf("bkp-%d", time.Now().UnixNano()), Archive: archive,
-				Storage: "pbs-backup-01", Mode: "snapshot", SizeGiB: round1(float64(totalDiskGiB(vm))*0.4 + 2.0),
+				Storage: bkpStorage, Mode: "snapshot", SizeGiB: round1(float64(totalDiskGiB(vm))*0.4 + 2.0),
 				CreatedAt: nowStr, Status: "verified",
 			}}, vm.Backups...)
-			reply = fmt.Sprintf("Created verified backup **`%s`** for **%s**.", archive, vm.Name)
+			reply = fmt.Sprintf("Started backup of **%s** to `%s` (`%s`).", vm.Name, bkpStorage, archive)
 		case "clone_vm":
 			if err := s.checkQuotaLocked(vm.TenantID, 1, vm.VCPU, vm.MemoryGiB, totalDiskGiB(vm)); err != nil {
 				executed = false
@@ -1142,12 +1301,21 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 				break
 			}
 			newID := s.store.data.NextVMID
+			if s.isLiveProxmox() {
+				if nextID, err := s.pve.GetNextVMID(); err == nil && nextID > 0 {
+					newID = nextID
+				}
+			}
 			cloneName := sanitizeSnapName(intent.Extra)
 			if cloneName == "" {
 				cloneName = fmt.Sprintf("%s-clone-%d", vm.Name, newID)
 			}
 			args["newid"] = newID
 			args["name"] = cloneName
+			args["full"] = true
+			if t := s.findTenantLocked(vm.TenantID); t != nil && t.ProxmoxPool != "" {
+				args["pool"] = t.ProxmoxPool
+			}
 			if mcpConnected {
 				_, executed = callLiveMCP("clone_vm", args)
 			}
@@ -1191,6 +1359,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 		case "delete_vm":
 			if mcpConnected {
 				args["purge"] = true
+				args["destroy-unreferenced-disks"] = true
 				_, executed = callLiveMCP("delete_vm", args)
 			}
 			if !executed {
@@ -1210,6 +1379,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 				return
 			}
 			s.store.mu.Unlock()
+			if s.isLiveProxmox() {
+				go func() { _ = s.SyncLiveState(true) }()
+			}
 			actions = append(actions, ChatToolResult{
 				Tool: "delete_vm", Status: "ok", Source: source, Role: effRole, Args: args,
 				Summary: fmt.Sprintf("Destroyed %s (#%d)", vName, vNum), DurationMs: time.Since(start).Milliseconds(),
@@ -1237,6 +1409,9 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request, sess *UserSe
 				Tool: intent.Intent, Status: "ok", Source: source, Role: effRole, Args: args,
 				Summary: fmt.Sprintf("Executed %s on %s", intent.Intent, vm.Name), DurationMs: time.Since(start).Milliseconds(),
 			})
+			if s.isLiveProxmox() {
+				go func() { _ = s.SyncLiveState(true) }()
+			}
 		}
 		s.store.mu.Unlock()
 	}

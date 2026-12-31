@@ -15,6 +15,7 @@ import {
   Moon,
   Network,
   Plus,
+  RefreshCw,
   Search,
   Server,
   Settings,
@@ -323,6 +324,25 @@ export default function App() {
             {data.authConfig.proxmoxMode === 'live' ? 'PVE LIVE' : 'SIM MODE'}
           </span>
 
+          {data.authConfig.proxmoxMode === 'live' && (
+            <button
+              id="btn-sync-live"
+              className="btn btn-sm"
+              title="Sync Live State from Proxmox VE"
+              onClick={async () => {
+                try {
+                  await api.syncLive()
+                  await loadBootstrap(activeTenant?.id)
+                  toast('Synced live state from Proxmox VE')
+                } catch (e) {
+                  toast(e instanceof Error ? e.message : 'Sync failed', 'error')
+                }
+              }}
+            >
+              <RefreshCw size={12} /> Sync
+            </button>
+          )}
+
           <button
             id="btn-theme-toggle"
             className="btn btn-sm"
@@ -427,6 +447,19 @@ export default function App() {
                   toast(e instanceof Error ? e.message : 'Delete failed', 'error')
                 }
               }}
+              onBulkDeleteVMs={async (vmIds) => {
+                try {
+                  const res = await api.bulkDeleteVMs(vmIds, activeTenant.id)
+                  await loadBootstrap(activeTenant.id)
+                  if (res.errors.length > 0) {
+                    toast(`Deleted ${res.deleted.length}, ${res.errors.length} failed`, 'error')
+                  } else {
+                    toast(`Deleted ${res.deleted.length} virtual machine(s)`)
+                  }
+                } catch (e) {
+                  toast(e instanceof Error ? e.message : 'Bulk delete failed', 'error')
+                }
+              }}
             />
           )}
 
@@ -436,6 +469,7 @@ export default function App() {
               cluster={selectedCluster}
               images={data.images}
               tasks={data.tasks}
+              proxmoxMode={data.authConfig.proxmoxMode}
               initialTab={vmInitialTab}
               canWrite={canWrite}
               canAdmin={canAdmin}
@@ -465,6 +499,12 @@ export default function App() {
                 await loadBootstrap(activeTenant.id)
                 toast(`Created ${vm.name} (VMID ${vm.vmid})`)
                 openVM(vm.id, 'summary')
+              }}
+              onBulkSubmit={async (payload) => {
+                const res = await api.bulkCreateVMs(payload, activeTenant.id)
+                await loadBootstrap(activeTenant.id)
+                toast(`Queued bulk creation of ${res.count} VM(s)`)
+                setRoute('instances')
               }}
             />
           )}

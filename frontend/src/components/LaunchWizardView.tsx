@@ -10,6 +10,7 @@ interface LaunchWizardViewProps {
   sshKeys: SSHKey[]
   onCancel: () => void
   onSubmit: (payload: Record<string, unknown>) => Promise<void>
+  onBulkSubmit?: (payload: Record<string, unknown>) => Promise<void>
 }
 
 const FLAVORS = [
@@ -29,22 +30,33 @@ export const LaunchWizardView: React.FC<LaunchWizardViewProps> = ({
   sshKeys,
   onCancel,
   onSubmit,
+  onBulkSubmit,
 }) => {
+  const preferredImage =
+    images.find((i) => i.format === 'template' && i.cloudInitReady) ||
+    images.find((i) => i.format === 'template') ||
+    images[0]
   const [name, setName] = useState('app-server-01')
-  const [imageId, setImageId] = useState(images[0]?.id || 'img-ubuntu-2404')
+  const [count, setCount] = useState(1)
+  const [vlanTag, setVlanTag] = useState(0)
+  const [imageId, setImageId] = useState(preferredImage?.id || '')
   const [flavorId, setFlavorId] = useState('b4.standard')
   const [clusterId, setClusterId] = useState(clusters[0]?.id || '')
   const selectedCluster = clusters.find((c) => c.id === clusterId) || clusters[0]
+  const imageStoragePools = (selectedCluster?.storagePools || []).filter((s) => s.content.includes('images'))
+  const storageOptions = imageStoragePools.length > 0 ? imageStoragePools : (selectedCluster?.storagePools || [])
   const [node, setNode] = useState(selectedCluster?.nodes[0]?.name || '')
-  const [storage, setStorage] = useState(selectedCluster?.storagePools[0]?.name || 'ceph-nvme-01')
-  const [diskGiB, setDiskGiB] = useState(80)
+  const [storage, setStorage] = useState(
+    storageOptions.find((s) => s.type === 'lvmthin')?.name || storageOptions[0]?.name || ''
+  )
+  const [diskGiB, setDiskGiB] = useState(Math.max(32, Math.round(preferredImage?.minDiskGiB || 64)))
   const [networkId, setNetworkId] = useState(networks[0]?.id || '')
   const [sshKeyId, setSshKeyId] = useState(sshKeys[0]?.id || '')
   const [cloudInitUser, setCloudInitUser] = useState('ubuntu')
   const [cloudInitYaml, setCloudInitYaml] = useState(
     '#cloud-config\npackage_update: true\npackages:\n  - qemu-guest-agent\n  - htop\nruncmd:\n  - systemctl enable --now qemu-guest-agent\n'
   )
-  const [haEnabled, setHaEnabled] = useState(true)
+  const [haEnabled, setHaEnabled] = useState((selectedCluster?.nodes?.length || 0) > 1)
   const [tagsText, setTagsText] = useState('prod, cloud-init')
   const [submitting, setSubmitting] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -52,10 +64,10 @@ export const LaunchWizardView: React.FC<LaunchWizardViewProps> = ({
   const flavor = FLAVORS.find((f) => f.id === flavorId) || FLAVORS[2]
   const img = images.find((i) => i.id === imageId)
 
-  const vcpuAfter = tenant.usage.vcpu + flavor.vcpu
-  const memAfter = tenant.usage.memoryGiB + flavor.mem
-  const diskAfter = tenant.usage.storageGiB + diskGiB
-  const vmsAfter = tenant.usage.vms + 1
+  const vcpuAfter = tenant.usage.vcpu + flavor.vcpu * count
+  const memAfter = tenant.usage.memoryGiB + flavor.mem * count
+  const diskAfter = tenant.usage.storageGiB + diskGiB * count
+  const vmsAfter = tenant.usage.vms + count
   const quotaOk =
     vcpuAfter <= tenant.quota.vcpu &&
     memAfter <= tenant.quota.memoryGiB &&
@@ -71,8 +83,7 @@ export const LaunchWizardView: React.FC<LaunchWizardViewProps> = ({
     }
     setSubmitting(true)
     try {
-      await onSubmit({
-        name: name.trim(),
+      const common = {
         clusterId: selectedCluster?.id,
         node: node || selectedCluster?.nodes[0]?.name,
         imageId,
@@ -82,6 +93,7 @@ export const LaunchWizardView: React.FC<LaunchWizardViewProps> = ({
         diskGiB,
         storage,
         networkId,
+        vlanTag,
         firewallGroupId: 'sg-default',
         sshKeyIds: sshKeyId ? [sshKeyId] : [],
         cloudInitUser,
@@ -89,7 +101,12 @@ export const LaunchWizardView: React.FC<LaunchWizardViewProps> = ({
         haEnabled,
         tags: tagsText.split(',').map((t) => t.trim()).filter(Boolean),
         notes: `Created in project ${tenant.name} (pool ${tenant.proxmoxPool})`,
-      })
+      }
+      if (count > 1 && onBulkSubmit) {
+        await onBulkSubmit({ ...common, namePrefix: name.trim(), count, startIndex: 1 })
+      } else {
+        await onSubmit({ ...common, name: name.trim() })
+      }
     } catch (error) {
       setErr(error instanceof Error ? error.message : 'Provisioning failed')
     } finally {
@@ -118,10 +135,20 @@ export const LaunchWizardView: React.FC<LaunchWizardViewProps> = ({
             <div className="panel-header"><h2 className="panel-title">01 · Name &amp; Placement</h2></div>
             <div className="panel-body grid-2">
               <div className="field">
-                <label>Instance Name</label>
+                <label>{count > 1 ? 'Name Prefix' : 'Instance Name'}</label>
                 <input id="launch-name" className="input mono" value={name} onChange={(e) => setName(e.target.value)} required />
               </div>
-              <div className="field">
+              <div className="grid-2">
+                <div className="field">
+                  <label>Instance Count (Bulk 1–10)</label>
+                  <input id="launch-count" type="number" min={1} max={10} className="input mono" value={count} onChange={(e) => setCount(Math.max(1, Math.min(10, Number(e.target.value) || 1)))} />
+                </div>
+                <div className="field">
+                  <label>VLAN Tag (0 = native)</label>
+                  <input id="launch-vlan" type="number" min={0} max={4094} className="input mono" value={vlanTag} onChange={(e) => setVlanTag(Math.max(0, Math.min(4094, Number(e.target.value) || 0)))} />
+                </div>
+              </div>
+              <div className="field" style={{ gridColumn: '1 / -1' }}>
                 <label>Labels / Tags</label>
                 <input className="input" value={tagsText} onChange={(e) => setTagsText(e.target.value)} />
               </div>
@@ -135,8 +162,9 @@ export const LaunchWizardView: React.FC<LaunchWizardViewProps> = ({
                     setClusterId(cid)
                     const c = clusters.find((x) => x.id === cid)
                     if (c) {
+                      const imgsPools = c.storagePools.filter((s) => s.content.includes('images'))
                       setNode(c.nodes[0]?.name || '')
-                      setStorage(c.storagePools[0]?.name || 'ceph-nvme-01')
+                      setStorage(imgsPools[0]?.name || c.storagePools[0]?.name || '')
                     }
                   }}
                 >
@@ -193,7 +221,7 @@ export const LaunchWizardView: React.FC<LaunchWizardViewProps> = ({
               <div className="field">
                 <label>Storage Pool</label>
                 <select className="select" value={storage} onChange={(e) => setStorage(e.target.value)}>
-                  {selectedCluster?.storagePools.map((s) => (
+                  {storageOptions.map((s) => (
                     <option key={s.name} value={s.name}>{s.name} ({s.type} · {s.totalGiB - s.usedGiB} GiB free)</option>
                   ))}
                 </select>

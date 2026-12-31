@@ -18,12 +18,16 @@ type Config struct {
 	CookieSecure  bool
 
 	// Proxmox VE configuration
-	ProxmoxMode          string // "mock" or "live"
-	ProxmoxURL           string
-	ProxmoxTokenID       string
-	ProxmoxTokenSecret   string
-	ProxmoxTLSSkipVerify bool
-	ProxmoxClusterName   string
+	ProxmoxMode           string // "mock" or "live"
+	ProxmoxURL            string
+	ProxmoxTokenID        string
+	ProxmoxTokenSecret    string
+	ProxmoxTLSSkipVerify  bool
+	ProxmoxCABundle       string
+	ProxmoxClusterName    string
+	ProxmoxDefaultStorage string
+	ProxmoxBackupStorage  string
+	ProxmoxDefaultBridge  string
 
 	// Authentik OIDC & local auth configuration
 	AuthMode               string // "demo" or "oidc"
@@ -104,7 +108,11 @@ func LoadConfig() Config {
 		ProxmoxTokenID:         envOr("PROXMOX_TOKEN_ID", "cloudplatform@pve!api"),
 		ProxmoxTokenSecret:     envOr("PROXMOX_TOKEN_SECRET", ""),
 		ProxmoxTLSSkipVerify:   envBool("PROXMOX_TLS_SKIP_VERIFY", true),
+		ProxmoxCABundle:        envOr("PROXMOX_CA_BUNDLE", ""),
 		ProxmoxClusterName:     envOr("PROXMOX_CLUSTER_NAME", "us-west-1"),
+		ProxmoxDefaultStorage:  envOr("PROXMOX_DEFAULT_STORAGE", ""),
+		ProxmoxBackupStorage:   envOr("PROXMOX_BACKUP_STORAGE", ""),
+		ProxmoxDefaultBridge:   envOr("PROXMOX_DEFAULT_BRIDGE", "vmbr0"),
 		AuthMode:               authMode,
 		AuthAllowDemoFallback:  envBool("AUTH_ALLOW_DEMO_FALLBACK", true),
 		AuthAllowLocalLogin:    envBool("AUTH_ALLOW_LOCAL_LOGIN", true),

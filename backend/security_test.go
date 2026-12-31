@@ -433,3 +433,96 @@ func TestWebSocketConsoleRelayIsolation(t *testing.T) {
 		t.Fatalf("expected replay 403, got %d", r.StatusCode)
 	}
 }
+
+func TestMultiTenancyTaskLogPrivateImageAndHeaderSpoofing(t *testing.T) {
+	dbFile := filepath.Join(t.TempDir(), "mt.db")
+	cfg := LoadConfig()
+	cfg.DatabaseURL = dbFile
+	cfg.AuthMode = "demo"
+	cfg.AuthAllowDemoFallback = true
+
+	store := NewStore(dbFile, cfg)
+	defer func() { _ = store.Close() }()
+	auth := NewAuthManager(cfg)
+	srv := &Server{cfg: cfg, store: store, auth: auth, pve: NewProxmoxClient(cfg), relay: NewConsoleRelay()}
+	handler := srv.routes()
+
+	// Log in as eng_operator (ten-eng-platform only)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/demo-login", bytes.NewBufferString(`{"persona":"eng_operator"}`))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("eng_operator login failed: %d", rr.Code)
+	}
+	engCookies := rr.Result().Cookies()
+
+	// 1. Cross-tenant task status & log access must return 403
+	store.mu.RLock()
+	prodUPID := ""
+	prodNode := ""
+	for _, tk := range store.data.Tasks {
+		if tk.TenantID == "ten-prod-core" {
+			prodUPID = tk.UPID
+			prodNode = tk.Node
+			break
+		}
+	}
+	store.mu.RUnlock()
+	if prodUPID == "" {
+		t.Fatal("expected seeded prod task UPID")
+	}
+	for _, path := range []string{
+		"/api/v1/tasks/" + prodNode + "/" + prodUPID,
+		"/api/v1/tasks/" + prodNode + "/" + prodUPID + "/log",
+	} {
+		req = httptest.NewRequest(http.MethodGet, path, nil)
+		for _, c := range engCookies {
+			req.AddCookie(c)
+		}
+		rr = httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("expected cross-tenant %s to return 403, got %d %s", path, rr.Code, rr.Body.String())
+		}
+	}
+
+	// 2. Private image owned by ten-prod-core (img-cuda-ai) must be rejected for ten-eng-platform
+	for _, ep := range []struct {
+		path string
+		body string
+	}{
+		{"/api/v1/vms", `{"name":"steal-img","imageId":"img-cuda-ai","vcpu":2,"memoryGiB":4,"diskGiB":20}`},
+		{"/api/v1/vms/bulk", `{"namePrefix":"steal","count":2,"imageId":"img-cuda-ai","vcpu":2,"memoryGiB":4,"diskGiB":20}`},
+	} {
+		req = httptest.NewRequest(http.MethodPost, ep.path, bytes.NewBufferString(ep.body))
+		for _, c := range engCookies {
+			req.AddCookie(c)
+		}
+		rr = httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusForbidden {
+			t.Fatalf("expected private image clone on %s to return 403, got %d %s", ep.path, rr.Code, rr.Body.String())
+		}
+	}
+
+	// 3. X-Tenant-Id header spoofing must NOT leak ten-prod-core VMs in bootstrap
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap", nil)
+	req.Header.Set("X-Tenant-Id", "ten-prod-core")
+	for _, c := range engCookies {
+		req.AddCookie(c)
+	}
+	rr = httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("bootstrap failed: %d", rr.Code)
+	}
+	var boot struct {
+		VMs []VM `json:"vms"`
+	}
+	_ = json.Unmarshal(rr.Body.Bytes(), &boot)
+	for _, vm := range boot.VMs {
+		if vm.TenantID != "ten-eng-platform" {
+			t.Fatalf("X-Tenant-Id spoofing leaked VM %s from tenant %s!", vm.Name, vm.TenantID)
+		}
+	}
+}

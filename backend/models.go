@@ -134,6 +134,8 @@ type VMNetwork struct {
 	MAC       string `json:"mac"`
 	IPv4      string `json:"ipv4"`
 	IPv6      string `json:"ipv6,omitempty"`
+	VLANTag   int    `json:"vlanTag,omitempty"`
+	Model     string `json:"model,omitempty"`
 	RateLimit string `json:"rateLimit"`
 	Firewall  bool   `json:"firewall"`
 	LinkUp    bool   `json:"linkUp"`
@@ -152,6 +154,7 @@ type VMSnapshot struct {
 type VMBackup struct {
 	ID        string  `json:"id"`
 	Archive   string  `json:"archive"`
+	VolID     string  `json:"volId,omitempty"`
 	Storage   string  `json:"storage"`
 	Mode      string  `json:"mode"` // snapshot | suspend | stop
 	SizeGiB   float64 `json:"sizeGiB"`
@@ -259,6 +262,7 @@ type OSImage struct {
 	Format         string  `json:"format"` // qcow2 | iso | template
 	SizeGiB        float64 `json:"sizeGiB"`
 	Storage        string  `json:"storage"`
+	VolID          string  `json:"volId,omitempty"`
 	TemplateVMID   int     `json:"templateVmid"`
 	Visibility     string  `json:"visibility"` // public | tenant
 	TenantID       string  `json:"tenantId"`

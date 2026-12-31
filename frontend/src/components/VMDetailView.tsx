@@ -35,12 +35,14 @@ import {
 import type { Cluster, OSImage, TaskRecord, VM } from '../types'
 import { api, formatRelativeTime, formatUptime } from '../api'
 import { StatusBadge } from './Icons'
+import { NoVNCViewer, type NoVNCViewerHandle } from './NoVNCViewer'
 
 interface VMDetailViewProps {
   vm: VM
   cluster?: Cluster
   images: OSImage[]
   tasks: TaskRecord[]
+  proxmoxMode?: string
   initialTab?: string
   canWrite: boolean
   canAdmin: boolean
@@ -67,6 +69,7 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
   cluster,
   images,
   tasks,
+  proxmoxMode = 'mock',
   initialTab,
   canWrite,
   canAdmin,
@@ -76,13 +79,17 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
   onDeleted,
   onOpenVM,
 }) => {
+  const isLive = proxmoxMode === 'live'
   const [tab, setTab] = useState<VMTab>((initialTab as VMTab) || 'summary')
   const [consoleMode, setConsoleMode] = useState<'novnc' | 'serial'>('novnc')
   const [screenFlash, setScreenFlash] = useState<string | null>(null)
   const [vncInfo, setVncInfo] = useState<string | null>(null)
+  const [liveWsUrl, setLiveWsUrl] = useState<string | null>(null)
   const [relayState, setRelayState] = useState<'disconnected' | 'connecting' | 'connected' | 'error'>('disconnected')
   const [relayLog, setRelayLog] = useState<string[]>([])
+  const [taskLogView, setTaskLogView] = useState<{ upid: string; lines: string[] } | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
+  const novncRef = useRef<NoVNCViewerHandle>(null)
   const consoleWrapRef = useRef<HTMLDivElement>(null)
 
   // Modal states for Clone / Migrate
@@ -97,8 +104,22 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
   const [snapRam, setSnapRam] = useState(false)
 
   // Backup state
-  const [bkpStorage, setBkpStorage] = useState(cluster?.storagePools[0]?.name || 'pbs-backup-01')
+  const backupPools = (cluster?.storagePools || []).filter((s) => s.content.includes('backup'))
+  const defaultBackupPool =
+    backupPools.find((s) => s.name !== 'local')?.name ||
+    backupPools[0]?.name ||
+    cluster?.storagePools[0]?.name ||
+    'local'
+  const [bkpStorage, setBkpStorage] = useState(defaultBackupPool)
   const [bkpMode, setBkpMode] = useState('snapshot')
+
+  // Add NIC state
+  const [newNicBridge, setNewNicBridge] = useState(vm.networks[0]?.bridge || 'vmbr0')
+  const [newNicVlan, setNewNicVlan] = useState(0)
+  const [newNicModel, setNewNicModel] = useState('virtio')
+  const [newNicRate, setNewNicRate] = useState('unlimited')
+  const [newNicFw, setNewNicFw] = useState(true)
+  const [vlanDrafts, setVlanDrafts] = useState<Record<string, number>>({})
 
   // Hardware state
   const [vcpu, setVcpu] = useState(vm.vcpu)
@@ -117,11 +138,15 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
   // Serial console state
   const [termLines, setTermLines] = useState<string[]>([
     `Connected via serial/SSH console -> ${vm.node} / VMID ${vm.vmid} (${vm.name})`,
-    `Kernel 6.14.8 · IP ${vm.ipAddress} · Type "help" for available commands.`,
+    `${cluster?.nodes[0]?.kernel ? `Host kernel ${cluster.nodes[0].kernel} · ` : ''}IP ${vm.ipAddress} · Type "help" for available commands.`,
     '',
   ])
   const [termCmd, setTermCmd] = useState('')
   const termEndRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setBkpStorage(defaultBackupPool)
+  }, [defaultBackupPool])
 
   useEffect(() => {
     if (initialTab) setTab(initialTab as VMTab)
@@ -179,6 +204,9 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
 
   const sendKey = async (key: string) => {
     try {
+      if (isLive && key === 'ctrl-alt-delete' && novncRef.current && relayState === 'connected') {
+        novncRef.current.sendCtrlAltDel()
+      }
       await api.consoleKey(vm.id, key, vm.tenantId)
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(`key:${key}`)
@@ -196,12 +224,18 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
       wsRef.current.close()
       wsRef.current = null
     }
+    setLiveWsUrl(null)
     setRelayState('connecting')
     setRelayLog([])
     try {
       const res = await api.vncProxy(vm.id, vm.tenantId)
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
       const wsURL = `${proto}//${window.location.host}${res.wsPath}`
+      if (res.mode === 'live') {
+        setVncInfo(`Ticket minted (expires ${new Date(res.expiresAt).toLocaleTimeString()}) · Launching live noVNC framebuffer…`)
+        setLiveWsUrl(wsURL)
+        return
+      }
       setVncInfo(`Ticket minted (expires ${new Date(res.expiresAt).toLocaleTimeString()}) · Opening tenant-isolated relay…`)
 
       const ws = new WebSocket(wsURL)
@@ -366,7 +400,9 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
                     {vm.name} login: <span className="vm-cursor">_</span>
                   </div>
                   <div style={{ marginTop: 18, fontSize: 10.5, color: '#64748b' }}>
-                    Preview framebuffer rendered in simulation mode. Click &ldquo;Connect Console Relay&rdquo; above to connect through the tenant-isolated WebSocket relay (bridges directly to Proxmox VE noVNC when PROXMOX_MODE=live).
+                    {isLive
+                      ? 'Click "Connect Console Relay" above to open the live Proxmox VE noVNC framebuffer over the 5-gate tenant-isolated WebSocket relay.'
+                      : 'Preview framebuffer rendered in simulation mode. Click "Connect Console Relay" above to connect through the tenant-isolated WebSocket relay (bridges directly to Proxmox VE noVNC when PROXMOX_MODE=live).'}
                   </div>
                 </>
               )}
@@ -617,7 +653,23 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
           )}
 
           {consoleMode === 'novnc' ? (
-            renderScreenSurface(false)
+            isLive && liveWsUrl ? (
+              <NoVNCViewer
+                ref={novncRef}
+                wsUrl={liveWsUrl}
+                viewOnly={!canWrite}
+                onStateChange={(st, detail) => {
+                  setRelayState(st)
+                  if (st === 'connected') {
+                    setVncInfo(`LIVE noVNC CONNECTED · ${vm.node} / VMID ${vm.vmid} (server-side VNCAuth, zero credentials exposed)`)
+                  } else if (detail) {
+                    setVncInfo(detail)
+                  }
+                }}
+              />
+            ) : (
+              renderScreenSurface(false)
+            )
           ) : (
             <div className="terminal-wrap">
               <div className="terminal-bar">
@@ -817,7 +869,9 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
               <div className="field">
                 <label>Target Storage</label>
                 <select className="select" value={bkpStorage} onChange={(e) => setBkpStorage(e.target.value)}>
-                  {(cluster?.storagePools || []).map((s) => <option key={s.name} value={s.name}>{s.name} ({s.type})</option>)}
+                  {(backupPools.length > 0 ? backupPools : cluster?.storagePools || []).map((s) => (
+                    <option key={s.name} value={s.name}>{s.name} ({s.type} · {s.totalGiB - s.usedGiB} GiB free)</option>
+                  ))}
                 </select>
               </div>
               <div className="field">
@@ -835,34 +889,124 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
       )}
 
       {tab === 'network' && (
-        <div className="panel">
-          <div className="panel-header"><h3 className="panel-title"><Network size={13} style={{ marginRight: 6, verticalAlign: -2 }} />Network Interfaces &amp; Firewall</h3></div>
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead><tr><th>NIC</th><th>VNet / Bridge</th><th>MAC</th><th>IPv4</th><th>Rate Limit</th><th>Link</th><th>Firewall</th></tr></thead>
-              <tbody>
-                {vm.networks.map((n, i) => (
-                  <tr key={i}>
-                    <td className="mono" style={{ color: 'var(--text-heading)' }}>{n.interface}</td>
-                    <td className="mono">{n.vnet} ({n.bridge})</td>
-                    <td className="mono">{n.mac}</td>
-                    <td className="mono" style={{ color: 'var(--text-heading)' }}>{n.ipv4}</td>
-                    <td className="mono">{n.rateLimit}</td>
-                    <td>
-                      <button className="btn btn-sm" disabled={!canWrite} onClick={() => runAction(() => api.updateVMNetwork(vm.id, { linkUp: !(n.linkUp !== false) }, vm.tenantId).then(() => {}), 'Updated NIC link state')}>
-                        {n.linkUp !== false ? 'CONNECTED' : 'DISCONNECTED'}
-                      </button>
-                    </td>
-                    <td>
-                      <button className="btn btn-sm" disabled={!canWrite} onClick={() => runAction(() => api.updateVMNetwork(vm.id, { firewall: !n.firewall }, vm.tenantId).then(() => {}), 'Updated VM firewall flag')}>
-                        {n.firewall ? 'ENABLED' : 'OFF'}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <div className="grid-main-side">
+          <div className="panel">
+            <div className="panel-header"><h3 className="panel-title"><Network size={13} style={{ marginRight: 6, verticalAlign: -2 }} />Network Interfaces, VLANs &amp; Firewall</h3></div>
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead><tr><th>NIC</th><th>Model / Bridge</th><th>VLAN Tag</th><th>MAC / IPv4</th><th>Rate</th><th>Link</th><th>Firewall</th><th style={{ textAlign: 'right' }}>Actions</th></tr></thead>
+                <tbody>
+                  {vm.networks.length === 0 ? (
+                    <tr><td colSpan={8} style={{ textAlign: 'center', padding: 28, color: 'var(--text-muted)' }}>No network interfaces attached.</td></tr>
+                  ) : vm.networks.map((n) => {
+                    const draftVlan = vlanDrafts[n.interface] ?? (n.vlanTag || 0)
+                    return (
+                      <tr key={n.interface}>
+                        <td className="mono" style={{ color: 'var(--text-heading)' }}>{n.interface}</td>
+                        <td className="mono">{(n.model || 'virtio').toUpperCase()} · {n.bridge || n.vnet}</td>
+                        <td>
+                          <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+                            <input
+                              type="number"
+                              min={0}
+                              max={4094}
+                              className="input mono"
+                              style={{ width: 76, padding: '3px 6px', fontSize: 11 }}
+                              value={draftVlan}
+                              disabled={!canWrite}
+                              onChange={(e) => setVlanDrafts((prev) => ({ ...prev, [n.interface]: Math.max(0, Math.min(4094, Number(e.target.value) || 0)) }))}
+                            />
+                            <button
+                              className="btn btn-sm"
+                              disabled={!canWrite}
+                              onClick={() => runAction(() => api.updateVMNetwork(vm.id, { interface: n.interface, vlanTag: draftVlan }, vm.tenantId).then(() => {}), `Set ${n.interface} VLAN to ${draftVlan || 'untagged'}`)}
+                            >
+                              Apply
+                            </button>
+                          </div>
+                        </td>
+                        <td className="mono">
+                          <div style={{ fontSize: 11 }}>{n.mac || 'auto'}</div>
+                          <div style={{ fontSize: 10, color: 'var(--text-muted)' }}>{n.ipv4 || '—'}</div>
+                        </td>
+                        <td className="mono">{n.rateLimit}</td>
+                        <td>
+                          <button className="btn btn-sm" disabled={!canWrite} onClick={() => runAction(() => api.updateVMNetwork(vm.id, { interface: n.interface, linkUp: !(n.linkUp !== false) }, vm.tenantId).then(() => {}), `Updated ${n.interface} link state`)}>
+                            {n.linkUp !== false ? 'UP' : 'DOWN'}
+                          </button>
+                        </td>
+                        <td>
+                          <button className="btn btn-sm" disabled={!canWrite} onClick={() => runAction(() => api.updateVMNetwork(vm.id, { interface: n.interface, firewall: !n.firewall }, vm.tenantId).then(() => {}), `Updated ${n.interface} firewall`)}>
+                            {n.firewall ? 'ON' : 'OFF'}
+                          </button>
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            className="btn btn-sm btn-danger"
+                            disabled={!canWrite}
+                            title={`Remove ${n.interface}`}
+                            onClick={() => {
+                              if (!window.confirm(`Remove interface ${n.interface} from ${vm.name}?`)) return
+                              runAction(() => api.deleteVMNIC(vm.id, n.interface, vm.tenantId).then(() => {}), `Removed ${n.interface}`)
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
           </div>
+
+          <form
+            className="panel"
+            onSubmit={async (e) => {
+              e.preventDefault()
+              await runAction(async () => {
+                await api.addVMNIC(
+                  vm.id,
+                  { bridge: newNicBridge, vlanTag: newNicVlan, model: newNicModel, rateLimit: newNicRate, firewall: newNicFw },
+                  vm.tenantId
+                )
+                setNewNicVlan(0)
+              }, 'Added network interface')
+            }}
+          >
+            <div className="panel-header"><h3 className="panel-title"><Plus size={13} style={{ marginRight: 6, verticalAlign: -2 }} />Add Network Interface (NIC)</h3></div>
+            <div className="panel-body" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="field">
+                <label>Bridge</label>
+                <input className="input mono" value={newNicBridge} onChange={(e) => setNewNicBridge(e.target.value)} placeholder="vmbr0" disabled={!canWrite} required />
+              </div>
+              <div className="grid-2">
+                <div className="field">
+                  <label>VLAN Tag (0 = native)</label>
+                  <input type="number" min={0} max={4094} className="input mono" value={newNicVlan} onChange={(e) => setNewNicVlan(Math.max(0, Math.min(4094, Number(e.target.value) || 0)))} disabled={!canWrite} />
+                </div>
+                <div className="field">
+                  <label>Model</label>
+                  <select className="select" value={newNicModel} onChange={(e) => setNewNicModel(e.target.value)} disabled={!canWrite}>
+                    <option value="virtio">virtio (paravirt)</option>
+                    <option value="e1000">e1000 (Intel)</option>
+                    <option value="rtl8139">rtl8139</option>
+                    <option value="vmxnet3">vmxnet3</option>
+                  </select>
+                </div>
+              </div>
+              <div className="field">
+                <label>Rate Limit (MB/s or unlimited)</label>
+                <input className="input mono" value={newNicRate} onChange={(e) => setNewNicRate(e.target.value)} placeholder="unlimited" disabled={!canWrite} />
+              </div>
+              <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12, color: 'var(--text-secondary)' }}>
+                <input type="checkbox" checked={newNicFw} onChange={(e) => setNewNicFw(e.target.checked)} disabled={!canWrite} />
+                Enable Proxmox Firewall on NIC
+              </label>
+              <button className="btn btn-primary" type="submit" disabled={!canWrite}><Plus size={13} /> Attach NIC</button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -902,26 +1046,56 @@ export const VMDetailView: React.FC<VMDetailViewProps> = ({
       )}
 
       {tab === 'tasks' && (
-        <div className="panel">
-          <div className="panel-header"><h3 className="panel-title">Proxmox Task History (UPID)</h3></div>
-          <div className="table-scroll">
-            <table className="data-table">
-              <thead><tr><th>Action</th><th>UPID</th><th>Actor</th><th>Status</th><th>Time</th></tr></thead>
-              <tbody>
-                {vmTasks.length === 0 ? (
-                  <tr><td colSpan={5} style={{ textAlign: 'center', padding: 28, color: 'var(--text-muted)' }}>No tasks recorded for this VM.</td></tr>
-                ) : vmTasks.map((t) => (
-                  <tr key={t.id}>
-                    <td className="mono" style={{ color: 'var(--text-heading)' }}>{t.action}</td>
-                    <td className="mono" style={{ fontSize: 10 }}>{t.upid}</td>
-                    <td className="mono">{t.actorEmail}</td>
-                    <td><StatusBadge status={t.status} /></td>
-                    <td className="mono">{formatRelativeTime(t.startedAt)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div className="panel">
+            <div className="panel-header"><h3 className="panel-title">Proxmox Task History (UPID)</h3></div>
+            <div className="table-scroll">
+              <table className="data-table">
+                <thead><tr><th>Action</th><th>UPID</th><th>Actor</th><th>Status</th><th>Time</th><th style={{ textAlign: 'right' }}>Log</th></tr></thead>
+                <tbody>
+                  {vmTasks.length === 0 ? (
+                    <tr><td colSpan={6} style={{ textAlign: 'center', padding: 28, color: 'var(--text-muted)' }}>No tasks recorded for this VM.</td></tr>
+                  ) : vmTasks.map((t) => (
+                    <tr key={t.id}>
+                      <td className="mono" style={{ color: 'var(--text-heading)' }}>{t.action}</td>
+                      <td className="mono" style={{ fontSize: 10 }}>{t.upid}</td>
+                      <td className="mono">{t.actorEmail}</td>
+                      <td><StatusBadge status={t.status} /></td>
+                      <td className="mono">{formatRelativeTime(t.startedAt)}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          className="btn btn-sm"
+                          onClick={async () => {
+                            try {
+                              const res = await api.taskLog(t.node, t.upid)
+                              setTaskLogView({ upid: t.upid, lines: res.lines || [] })
+                            } catch (e) {
+                              onToast(e instanceof Error ? e.message : 'Failed to load task log', 'error')
+                            }
+                          }}
+                        >
+                          View Log
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
+          {taskLogView && (
+            <div className="panel">
+              <div className="panel-header">
+                <h3 className="panel-title mono" style={{ fontSize: 11 }}>{taskLogView.upid}</h3>
+                <button className="btn btn-sm" onClick={() => setTaskLogView(null)}>Close</button>
+              </div>
+              <div className="panel-body">
+                <pre className="code-block" style={{ maxHeight: 260, overflow: 'auto', margin: 0 }}>
+                  {taskLogView.lines.length > 0 ? taskLogView.lines.join('\n') : '(No log lines available)'}
+                </pre>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

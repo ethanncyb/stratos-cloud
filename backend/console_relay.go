@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"crypto/des"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"math/bits"
 	"net/http"
 	"net/url"
 	"strings"
@@ -257,6 +261,12 @@ func (s *Server) handleVNCWebSocket(w http.ResponseWriter, r *http.Request, sess
 		}
 		defer pveConn.Close()
 
+		// Complete Proxmox VNCAuth challenge server-side so browser never sees PVEVNC ticket.
+		if err := bridgePVEVNCHandshake(clientConn, pveConn, pveTicket.Ticket); err != nil {
+			log.Printf("vnc handshake failed for VM %d: %v", vmCopy.VMID, err)
+			return
+		}
+
 		done := make(chan struct{}, 2)
 		go func() {
 			defer func() { done <- struct{}{} }()
@@ -320,4 +330,165 @@ func (s *Server) handleVNCWebSocket(w http.ResponseWriter, r *http.Request, sess
 			return
 		}
 	}
+}
+
+type wsByteReader struct {
+	conn *websocket.Conn
+	buf  []byte
+}
+
+func (r *wsByteReader) ReadN(n int) ([]byte, error) {
+	for len(r.buf) < n {
+		_, msg, err := r.conn.ReadMessage()
+		if err != nil {
+			return nil, err
+		}
+		r.buf = append(r.buf, msg...)
+	}
+	out := make([]byte, n)
+	copy(out, r.buf[:n])
+	r.buf = r.buf[n:]
+	return out, nil
+}
+
+func (r *wsByteReader) Drain() []byte {
+	out := r.buf
+	r.buf = nil
+	return out
+}
+
+func vncEncryptChallenge(password string, challenge []byte) ([]byte, error) {
+	var key [8]byte
+	for i := 0; i < 8 && i < len(password); i++ {
+		key[i] = bits.Reverse8(password[i])
+	}
+	block, err := des.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	resp := make([]byte, 16)
+	block.Encrypt(resp[0:8], challenge[0:8])
+	block.Encrypt(resp[8:16], challenge[8:16])
+	return resp, nil
+}
+
+// bridgePVEVNCHandshake completes Proxmox VE's RFB VNCAuth handshake server-side
+// while exposing SecurityType=None (1) to the already-authenticated browser WebSocket.
+// That way the browser never receives the PVEVNC ticket or any Proxmox credential.
+func bridgePVEVNCHandshake(clientConn, pveConn *websocket.Conn, vncTicket string) error {
+	pveR := &wsByteReader{conn: pveConn}
+	cliR := &wsByteReader{conn: clientConn}
+
+	// 1. Server -> Client RFB protocol version (12 bytes: "RFB 003.008\n")
+	srvVer, err := pveR.ReadN(12)
+	if err != nil {
+		return fmt.Errorf("read pve RFB version: %w", err)
+	}
+	if !bytes.HasPrefix(srvVer, []byte("RFB ")) {
+		return fmt.Errorf("unexpected pve RFB banner: %q", string(srvVer))
+	}
+	if err := clientConn.WriteMessage(websocket.BinaryMessage, srvVer); err != nil {
+		return fmt.Errorf("write client RFB version: %w", err)
+	}
+
+	// 2. Client -> Server RFB protocol version
+	cliVer, err := cliR.ReadN(12)
+	if err != nil {
+		return fmt.Errorf("read client RFB version: %w", err)
+	}
+	if err := pveConn.WriteMessage(websocket.BinaryMessage, cliVer); err != nil {
+		return fmt.Errorf("write pve RFB version: %w", err)
+	}
+
+	// 3. Server -> security types list
+	nTypesB, err := pveR.ReadN(1)
+	if err != nil {
+		return fmt.Errorf("read pve security type count: %w", err)
+	}
+	nTypes := int(nTypesB[0])
+	if nTypes == 0 {
+		reasonLenB, err := pveR.ReadN(4)
+		if err != nil {
+			return errors.New("pve rejected RFB handshake")
+		}
+		reasonLen := int(binary.BigEndian.Uint32(reasonLenB))
+		reason, _ := pveR.ReadN(min(reasonLen, 512))
+		return fmt.Errorf("pve rejected RFB handshake: %s", string(reason))
+	}
+	secTypes, err := pveR.ReadN(nTypes)
+	if err != nil {
+		return fmt.Errorf("read pve security types: %w", err)
+	}
+
+	hasVNCAuth := false
+	hasNone := false
+	for _, t := range secTypes {
+		if t == 2 {
+			hasVNCAuth = true
+		}
+		if t == 1 {
+			hasNone = true
+		}
+	}
+
+	// 4. Offer only SecurityType=None (1) to browser (already gated by 5 Stratos security checks)
+	if err := clientConn.WriteMessage(websocket.BinaryMessage, []byte{1, 1}); err != nil {
+		return fmt.Errorf("write client security types: %w", err)
+	}
+	cliChoice, err := cliR.ReadN(1)
+	if err != nil {
+		return fmt.Errorf("read client security choice: %w", err)
+	}
+	if cliChoice[0] != 1 {
+		return fmt.Errorf("client chose unexpected security type: %d", cliChoice[0])
+	}
+
+	// 5. Authenticate to Proxmox VE server-side
+	if hasVNCAuth {
+		if err := pveConn.WriteMessage(websocket.BinaryMessage, []byte{2}); err != nil {
+			return fmt.Errorf("select VNCAuth: %w", err)
+		}
+		challenge, err := pveR.ReadN(16)
+		if err != nil {
+			return fmt.Errorf("read VNCAuth challenge: %w", err)
+		}
+		resp, err := vncEncryptChallenge(vncTicket, challenge)
+		if err != nil {
+			return fmt.Errorf("encrypt VNCAuth challenge: %w", err)
+		}
+		if err := pveConn.WriteMessage(websocket.BinaryMessage, resp); err != nil {
+			return fmt.Errorf("send VNCAuth response: %w", err)
+		}
+	} else if hasNone {
+		if err := pveConn.WriteMessage(websocket.BinaryMessage, []byte{1}); err != nil {
+			return fmt.Errorf("select None auth: %w", err)
+		}
+	} else {
+		return fmt.Errorf("unsupported pve VNC security types: %v", secTypes)
+	}
+
+	// 6. Read SecurityResult from Proxmox VE (4 bytes, 0 == OK) and forward to client
+	secRes, err := pveR.ReadN(4)
+	if err != nil {
+		return fmt.Errorf("read pve security result: %w", err)
+	}
+	if err := clientConn.WriteMessage(websocket.BinaryMessage, secRes); err != nil {
+		return fmt.Errorf("write client security result: %w", err)
+	}
+	if binary.BigEndian.Uint32(secRes) != 0 {
+		return fmt.Errorf("pve VNCAuth failed (code=%d)", binary.BigEndian.Uint32(secRes))
+	}
+
+	// Flush any already-buffered bytes before starting raw relay loops
+	if leftover := pveR.Drain(); len(leftover) > 0 {
+		if err := clientConn.WriteMessage(websocket.BinaryMessage, leftover); err != nil {
+			return err
+		}
+	}
+	if leftover := cliR.Drain(); len(leftover) > 0 {
+		if err := pveConn.WriteMessage(websocket.BinaryMessage, leftover); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -658,6 +658,47 @@ func seedState(cfg Config) StateData {
 		return now.Add(-time.Duration(minsAgo) * time.Minute).Format(time.RFC3339)
 	}
 
+	if cfg.ProxmoxMode == "live" {
+		return StateData{
+			Settings: defaultSettings(),
+			Tenants: []Tenant{
+				{
+					ID: "ten-prod-core", Name: "Production Core", Slug: "prod-core",
+					Description: "Isolated Proxmox resource pool for production workloads.",
+					ProxmoxPool: "pool-prod-core", AuthentikGroup: "cloud-prod-admins",
+					Region: cfg.ProxmoxClusterName, Status: "active",
+					Quota:     ResourceQuota{VCPU: 64, MemoryGiB: 128, StorageGiB: 2000, VMs: 16, VPCs: 4},
+					CreatedAt: ts(0),
+				},
+				{
+					ID: "ten-eng-platform", Name: "Engineering Platform", Slug: "eng-platform",
+					Description: "Isolated Proxmox resource pool for engineering and CI/CD workloads.",
+					ProxmoxPool: "pool-eng-platform", AuthentikGroup: "cloud-eng-ops",
+					Region: cfg.ProxmoxClusterName, Status: "active",
+					Quota:     ResourceQuota{VCPU: 32, MemoryGiB: 64, StorageGiB: 1000, VMs: 12, VPCs: 4},
+					CreatedAt: ts(0),
+				},
+				{
+					ID: "ten-analytics", Name: "Analytics & Staging", Slug: "analytics-stage",
+					Description: "Isolated Proxmox resource pool for analytics and staging workloads.",
+					ProxmoxPool: "pool-analytics-stage", AuthentikGroup: "cloud-analytics-viewers",
+					Region: cfg.ProxmoxClusterName, Status: "active",
+					Quota:     ResourceQuota{VCPU: 32, MemoryGiB: 64, StorageGiB: 2000, VMs: 10, VPCs: 4},
+					CreatedAt: ts(0),
+				},
+			},
+			Clusters:      []Cluster{},
+			VMs:           []VM{},
+			Networks:      []VPCNetwork{},
+			FirewallRules: []FirewallRule{},
+			SSHKeys:       []SSHKey{},
+			Images:        []OSImage{},
+			Tasks:         []TaskRecord{},
+			AuditLogs:     []AuditEvent{},
+			NextVMID:      400,
+		}
+	}
+
 	tenants := []Tenant{
 		{
 			ID:             "ten-prod-core",
