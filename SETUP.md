@@ -27,7 +27,7 @@ This downloads the Debian 13 template, creates an unprivileged LXC container, in
 
 - Update from inside the container: `update-stratos`
 - Update from the Proxmox host: `bash deploy/lxc-stratos-cloud.sh --update <CTID>`
-- Non-interactive flags: `--update`, `--ctid`, `--hostname`, `--cores`, `--memory`, `--disk`, `--storage`, `--template-storage`, `--bridge`, `--ip`, `--gw`, `--port`, `--mcp-port`, `--repo`, `--branch`, `--local-src`, `--pools`, `--token-name`, `--token-secret`, `--no-protect-existing`, `-y` (`--yes`), `-h` (`--help`)
+- Non-interactive flags: `--update`, `--ctid`, `--hostname`, `--cores`, `--memory`, `--disk`, `--storage` (also preferred for VM disks if it supports `images`), `--vm-storage`, `--backup-storage`, `--template-storage`, `--bridge`, `--pve-ip`, `--subnet`, `--ip`, `--gw`, `--port`, `--mcp-port`, `--repo`, `--branch`, `--local-src`, `--pools`, `--token-name`, `--token-secret`, `--no-protect-existing`, `-y` (`--yes`), `-h` (`--help`)
 
 ### Option B: Turnkey Bare-Metal Install on Proxmox VE 8/9
 
@@ -170,12 +170,21 @@ AUTHENTIK_SUPERADMIN_GROUP=cloud-superadmins
 
 ---
 
-## 5. Customize Logo, Title & Auth Options (Super Admin)
+## 5. First-Time Setup Wizard & Platform Settings
 
-1. Sign in as a **Super Admin** (`cloud-superadmins`).
-2. Navigate to **Administration → Platform Settings**.
-3. Upload your custom logo (`PNG`, `JPEG`, `WebP`, or `GIF` up to 1.5 MB — SVG data URLs are blocked for XSS safety) or paste an HTTPS URL, set your **Platform Title**, **Subtitle**, **Login Headline**, **Support Email**, **Session TTL**, **Authentication & Registration Options**, and optional **Maintenance Banner**.
-4. Click **Save Platform Settings** — updates apply instantly to the topbar, browser tab title, and login screen and persist in the database.
+On a fresh installation with no local `super_admin` password account yet (`setupRequired: true` in `GET /api/v1/health`):
+
+1. Opening the web console launches the **4-step First-Time Setup Wizard** automatically:
+   - **Step 1 — Admin Account**: Create the initial `super_admin` user (name, email, password ≥ 10 chars, stored with bcrypt cost 12).
+   - **Step 2 — Platform Details**: Configure title, subtitle, primary domain, support email, and session timeout.
+   - **Step 3 — Environment & Proxmox Defaults**: Review detected live Proxmox connection details (non-secret only) and confirm cluster label, default VM storage, backup storage, bridge, and IPv4 subnet (`PROXMOX_DEFAULT_SUBNET`).
+   - **Step 4 — Authentication & Review**: Configure signup / Authentik SSO toggles and review a summary before launching.
+2. If you click **Skip for now** (or sign in using a demo persona before creating an admin), a **Run First-Time Setup** banner stays on the Login screen and a **First-Time Setup** button stays in the topbar until an admin account is created.
+3. Once completed, `POST /api/v1/setup/complete` **permanently locks (`409 Conflict`)** and non-secret environment defaults persist across restarts in SQLite (`meta_kv`).
+
+Afterward, sign in as **Super Admin** and open **Administration → Platform Settings** to:
+- Upload your custom logo (`PNG`, `JPEG`, `WebP`, or `GIF` up to 1.5 MB — SVG data URLs are blocked for XSS safety) or paste an HTTPS URL, set your **Platform Title**, **Subtitle**, **Login Headline**, **Support Email**, **Session TTL**, **Authentication & Registration Options**, and optional **Maintenance Banner**.
+- Click **Save Platform Settings** — updates apply instantly to the topbar, browser tab title, and login screen and persist in the database.
 
 ---
 

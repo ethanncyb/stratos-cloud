@@ -14,7 +14,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/ethanncyb/stratos-cloud/
 sudo bash deploy/install-on-pve.sh pool-prod-core pool-eng-platform pool-analytics-stage
 ```
 
-Or run only the Proxmox ACL bootstrap (idempotent, leaves zero resident daemon):
+Or run only the Proxmox ACL bootstrap (idempotent, leaves zero resident daemon; supports `--token-name NAME` and `--secret-file PATH`):
 
 ```bash
 sudo bash deploy/pve-bootstrap.sh pool-prod-core pool-eng-platform pool-analytics-stage
@@ -101,3 +101,11 @@ PROXMOX_DEFAULT_SUBNET=10.10.0.0/24
 ```
 
 Open **Administration → Hypervisor Clusters → Audit Token ACL** to execute `GET /api2/json/access/permissions` live and confirm all **13/13** checks report `OK`.
+
+## 5. Safe Token Cleanup (Shared ACL Lines)
+
+> [!WARNING]
+> Proxmox VE stores multiple subjects with the same role on a **single comma-separated line** in `/etc/pve/user.cfg` (for example: `acl:1:/pool/pool-prod-core:cloudplatform@pve,cloudplatform@pve!api,cloudplatform@pve!stratos-ct999:CloudPlatform:`), and `pveum user token remove` does not remove the token from those lines.
+> Never run `grep -v` on `/etc/pve/user.cfg` or you will remove ACLs for `cloudplatform@pve` and other active tokens!
+
+To remove a retired token cleanly, delete it with `pveum user token remove cloudplatform@pve <token>` and remove **only** `,cloudplatform@pve!<token>` from the comma-separated subject field of each `acl:` line (or re-run `sudo bash deploy/pve-bootstrap.sh --token-name api` to reconcile active token ACLs).

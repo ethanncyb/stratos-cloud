@@ -30,6 +30,8 @@ This file is the single source of truth for any AI coding agent or engineer taki
 │   ├── main.go            # HTTP router, security/CORS middleware, hybrid auth, RBAC, quotas, live Proxmox wiring
 │   ├── models.go          # Shared domain structs (Settings, LocalUser, Tenant, Cluster, VM, VPC, Audit, Task)
 │   ├── proxmox.go         # Proxmox VE REST API v2 client (CA bundle TLS, full CRUD, snapshots, vzdump/restore, resize, sendkey, task logs)
+│   ├── setup.go           # First-Time Setup Wizard API (/api/v1/setup/status, /complete with 409 lock, non-secret env persistence)
+│   ├── setup_test.go      # Tests: setup status secret-redaction, validation, completion, 409 lockdown, admin login, env reload
 │   ├── store.go           # SQLite WAL schema + migrations, atomic saveLocked(), telemetry ticker, mock/live seed data
 │   ├── vm_ops.go          # Bulk create/delete VMs + multi-NIC add/remove & per-NIC VLAN tagging
 │   ├── vm_ops_test.go     # Tests: bulk create, multi-NIC/VLAN add/update/delete, invalid VLAN, bulk delete & cross-tenant block
@@ -65,7 +67,8 @@ This file is the single source of truth for any AI coding agent or engineer taki
 │   │   └── components/
 │   │       ├── ErrorBoundary.tsx     # Crash recovery boundary
 │   │       ├── Icons.tsx             # BrandLogo (custom URL/data URL or geometric SVG) + StatusBadge
-│   │       ├── LoginView.tsx         # Authentik SSO button + demo personas + theme toggle
+│   │       ├── LoginView.tsx         # Authentik SSO, local login/signup, demo personas, First-Time Setup banner & theme toggle
+│   │       ├── SetupWizardView.tsx   # Guided 4-step First-Time Setup Wizard (admin, branding, PVE env defaults, auth & review)
 │   │       ├── OverviewView.tsx      # Project dashboard, quotas, dual Y-axis Recharts RRD graph
 │   │       ├── InstancesView.tsx     # Searchable/filterable VM table + bulk actions
 │   │       ├── LaunchWizardView.tsx  # Create VM wizard with live quota validation
@@ -150,7 +153,8 @@ Completed in this cycle:
 - ✅ **Embedded `@novnc/novnc` + server-side RFB VNCAuth**: `/api/v1/vms/{id}/vncws` with 5-gate verification and server-side DES VNCAuth handshake so browsers never see `PVEAPIToken` or `PVEVNC` tickets.
 - ✅ **Live `proxmox-mcp-server` integration**: `DELETE /mcp` session cleanup, real live JSON result parsing, `PROXMOX_PROTECTED_VMIDS`, and per-role verification (`161` read / `295` operator / `374` admin tools).
 - ✅ **Frontend code-splitting**: Split into `index`, `novnc`, and `recharts` chunks in `vite.config.ts`.
-- ✅ **Hybrid Authentication**: Self-service Signup (auto-creating isolated Proxmox pool + starter VPC) + Local Login (bcrypt cost 12) + Authentik OIDC SSO.
+- ✅ **Hybrid Authentication & First-Time Setup Wizard**: Self-service Signup (auto-creating isolated Proxmox pool + starter VPC) + Local Login (bcrypt cost 12) + Authentik OIDC SSO + guided 4-step First-Time Setup Wizard (`setup.go`, `SetupWizardView.tsx`, Login/topbar reminder button when skipped, `409` lockdown once created).
+- ✅ **Hardened deploy scripts**: [`deploy/pve-bootstrap.sh`](deploy/pve-bootstrap.sh) (`--token-name`, `--secret-file`, `jq -e` JSON checks), [`deploy/install-on-pve.sh`](deploy/install-on-pve.sh), and [`deploy/lxc-stratos-cloud.sh`](deploy/lxc-stratos-cloud.sh) (pre-clone `git`/`ca-certificates`, atomic binary rebuilds, `umask 077` `.env`, `--vm-storage`/`--backup-storage`/`--subnet`/`--pve-ip`, `update-stratos` non-git guard & health retry loop).
 
 Remaining HA/scale milestones:
 1. **In-Memory Session Store**: `AuthManager.sessions` is held in process memory (restarting the API logs out active users). For multi-replica HA, persist sessions in SQLite/PostgreSQL or Redis.
