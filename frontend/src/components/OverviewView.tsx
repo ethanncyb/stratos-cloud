@@ -75,15 +75,15 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 
   return (
     <div>
-      <div className="page-header">
-        <div>
+      <div className="hero-banner page-header">
+        <div className="hero-banner-content">
           <div className="eyebrow">
             PROJECT DASHBOARD · POOL {tenant.proxmoxPool} · REGION {tenant.region}
           </div>
           <h1 className="page-title">{tenant.name}</h1>
           <p className="page-desc">{tenant.description}</p>
         </div>
-        <div className="page-actions">
+        <div className="page-actions hero-banner-content">
           <button className="btn" onClick={() => onNavigate('instances')}>
             View Virtual Machines
             <ArrowUpRight size={13} />

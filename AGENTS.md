@@ -53,8 +53,12 @@ This file is the single source of truth for any AI coding agent or engineer taki
 │   └── PROXMOX_SETUP.md           # Least-privilege pveum role, privsep=1 token, per-project pool ACLs
 ├── frontend/
 │   ├── public/
-│   │   ├── favicon.svg           # Brand geometric icon
-│   │   └── orbital-horizon.jpg   # Login hero background image
+│   │   ├── favicon.svg                # Symmetrical Stratos twin-chevron orbital SVG favicon
+│   │   ├── stratos-icon.jpg           # 512px app / Apple touch icon
+│   │   ├── orbital-horizon.jpg        # Login hero Earth horizon & orbital trajectory backdrop
+│   │   ├── dashboard-banner-dark.jpg  # Dark-mode Dashboard hero banner
+│   │   ├── dashboard-banner-light.jpg # Light-mode Dashboard hero banner
+│   │   └── cluster-banner.jpg         # Hypervisor Clusters architectural rack banner
 │   ├── src/
 │   │   ├── api.ts                # Typed REST client (credentials: include, X-Tenant-Id header)
 │   │   ├── types.ts              # Frontend TS domain interfaces (keep in sync with backend/models.go)

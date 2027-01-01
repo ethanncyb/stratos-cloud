@@ -283,8 +283,8 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: center bottom;
-  opacity: 0.92;
+  object-position: center 62%;
+  opacity: 0.96;
   pointer-events: none;
 }
 
@@ -293,9 +293,10 @@
   inset: 0;
   background: linear-gradient(
     180deg,
-    rgba(0, 0, 0, 0.78) 0%,
-    rgba(0, 0, 0, 0.28) 45%,
-    rgba(0, 0, 0, 0.84) 100%
+    rgba(2, 4, 8, 0.84) 0%,
+    rgba(2, 4, 8, 0.16) 44%,
+    rgba(2, 4, 8, 0.34) 70%,
+    rgba(2, 4, 8, 0.86) 100%
   );
   pointer-events: none;
 }
@@ -303,6 +304,11 @@
 .login-hero-content {
   position: relative;
   z-index: 2;
+  color: #ffffff;
+}
+
+.login-hero .brand-name {
+  color: #ffffff;
 }
 
 .login-hero h1 {
@@ -313,10 +319,11 @@
   letter-spacing: -0.025em;
   margin: 14px 0 16px;
   max-width: 540px;
+  color: #ffffff;
 }
 
 .login-hero p {
-  color: var(--text-secondary);
+  color: #cbd5e1;
   font-size: 14px;
   line-height: 1.6;
   max-width: 480px;
@@ -330,7 +337,7 @@
   grid-template-columns: repeat(3, 1fr);
   gap: 20px;
   padding-top: 24px;
-  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
 }
 
 .login-metric-val {
@@ -345,7 +352,7 @@
   font-size: 10px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--text-secondary);
+  color: #94a3b8;
   margin-top: 2px;
 }
 
@@ -354,7 +361,11 @@
   flex-direction: column;
   justify-content: center;
   padding: 48px 56px;
-  background: var(--bg-shell);
+  background-color: var(--bg-shell);
+  background-image:
+    radial-gradient(ellipse 65% 45% at 80% 0%, rgba(56, 189, 248, 0.08), transparent 60%),
+    radial-gradient(var(--border-subtle) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px;
 }
 
 .login-box {
@@ -1557,4 +1568,52 @@
 
 .chat-input-bar .input {
   flex: 1;
+}
+
+/* ==================== ORBITAL ART BANNERS ==================== */
+.hero-banner,
+.cluster-hero-banner {
+  position: relative;
+  overflow: hidden;
+  padding: 22px 26px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background-color: var(--bg-surface);
+  background-size: cover;
+  background-position: right center;
+  background-repeat: no-repeat;
+}
+
+.hero-banner {
+  background-image:
+    linear-gradient(90deg, rgba(6, 9, 14, 0.92) 0%, rgba(6, 9, 14, 0.65) 55%, rgba(6, 9, 14, 0.16) 100%),
+    url('/dashboard-banner-dark.jpg');
+}
+
+[data-theme='light'] .hero-banner {
+  background-image:
+    linear-gradient(90deg, rgba(248, 250, 252, 0.94) 0%, rgba(248, 250, 252, 0.72) 55%, rgba(248, 250, 252, 0.15) 100%),
+    url('/dashboard-banner-light.jpg');
+}
+
+.cluster-hero-banner {
+  background-color: #050608;
+  border-color: rgba(148, 163, 184, 0.22);
+  background-image:
+    linear-gradient(90deg, rgba(5, 6, 8, 0.94) 0%, rgba(5, 6, 8, 0.78) 48%, rgba(5, 6, 8, 0.22) 100%),
+    url('/cluster-banner.jpg');
+}
+
+.hero-banner-content {
+  position: relative;
+  z-index: 2;
+}
+
+.chat-avatar {
+  background: linear-gradient(135deg, var(--bg-elevated) 0%, rgba(56, 189, 248, 0.12) 100%);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.app-shell {
+  background-image: radial-gradient(ellipse 55% 32% at 88% 0%, rgba(56, 189, 248, 0.04), transparent 65%);
 }

@@ -308,11 +308,11 @@ export const ClustersView: React.FC<{
   const [auditing, setAuditing] = useState<string | null>(null)
   return (
     <div>
-      <div className="page-header">
-        <div>
-          <div className="eyebrow">INFRASTRUCTURE · PROXMOX VE 8 / 9</div>
-          <h1 className="page-title">Hypervisor Clusters</h1>
-          <p className="page-desc">
+      <div className="cluster-hero-banner page-header">
+        <div className="hero-banner-content">
+          <div className="eyebrow" style={{ color: '#94a3b8' }}>INFRASTRUCTURE · PROXMOX VE 8 / 9</div>
+          <h1 className="page-title" style={{ color: '#ffffff' }}>Hypervisor Clusters</h1>
+          <p className="page-desc" style={{ color: '#cbd5e1' }}>
             Regional Proxmox VE host nodes, shared storage pools, and least-privilege API token (privsep=1) audits.
           </p>
         </div>
@@ -323,7 +323,7 @@ export const ClustersView: React.FC<{
           <div key={c.id} className="panel">
             <div className="panel-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <Server size={15} color="#fff" />
+                <Server size={15} color="var(--text-heading)" />
                 <h2 className="panel-title">{c.name}</h2>
                 <span className="tag">{c.version}</span>
                 <span className="tag">{c.zone}</span>

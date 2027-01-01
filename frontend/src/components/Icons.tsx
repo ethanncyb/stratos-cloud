@@ -25,12 +25,35 @@ export const BrandLogo: React.FC<{ logoUrl?: string; size?: number }> = ({ logoU
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
     >
-      <rect x="4" y="6" width="24" height="20" rx="2" stroke="currentColor" strokeWidth="1.9" />
-      <path d="M9 13H23M9 19H18" stroke="currentColor" strokeWidth="1.9" strokeLinecap="square" />
-      <circle cx="22.5" cy="19" r="1.8" fill="#38bdf8" />
+      <path
+        d="M16 11.2C14.1 15.6 10.6 18.8 6 20.1V22.9C10.5 21.8 13.9 19.3 16 15.6C18.1 19.3 21.5 21.8 26 22.9V20.1C21.4 18.8 17.9 15.6 16 11.2Z"
+        fill="currentColor"
+      />
+      <path
+        d="M16 18.1C14.1 21.4 10.6 23.6 6 24.4V26.6C10.5 25.9 14.0 24.1 16 21.2C18.0 24.1 21.5 25.9 26 26.6V24.4C21.4 23.6 17.9 21.4 16 18.1Z"
+        fill="currentColor"
+        fillOpacity="0.88"
+      />
+      <circle cx="16" cy="7.5" r="2.2" fill="#38bdf8" />
     </svg>
   )
 }
+
+export const CopilotMark: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    xmlns="http://www.w3.org/2000/svg"
+    aria-hidden="true"
+  >
+    <circle cx="12" cy="12" r="8.5" stroke="currentColor" strokeWidth="1.4" strokeOpacity="0.45" />
+    <ellipse cx="12" cy="12" rx="10" ry="4.2" transform="rotate(-28 12 12)" stroke="currentColor" strokeWidth="1.5" />
+    <circle cx="12" cy="12" r="2.6" fill="#38bdf8" />
+    <circle cx="19.8" cy="7.9" r="1.3" fill="currentColor" />
+  </svg>
+)
 
 export const StatusBadge: React.FC<{ status: string; label?: string }> = ({ status, label }) => {
   const norm = status.toLowerCase()

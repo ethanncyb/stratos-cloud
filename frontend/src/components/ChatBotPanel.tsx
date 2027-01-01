@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
-  Bot,
   Send,
   X,
   ShieldAlert,
@@ -12,6 +11,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import type { ChatStatus, ChatToolResult, PendingChatAction } from '../types'
+import { CopilotMark } from './Icons'
 
 interface ChatMessage {
   id: string
@@ -231,7 +231,7 @@ export const ChatBotPanel: React.FC<ChatBotPanelProps> = ({
         <div className="panel-header" style={{ padding: '12px 14px', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
             <div className="chat-avatar">
-              <Bot size={15} />
+              <CopilotMark size={18} />
             </div>
             <div style={{ minWidth: 0 }}>
               <div className="panel-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
