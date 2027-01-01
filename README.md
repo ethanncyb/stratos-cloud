@@ -16,12 +16,26 @@ A **multi-tenant cloud console wrapper for Proxmox VE 8/9** inspired by **AWS, G
 - **Hybrid Auth: Local Signup + Authentik SSO**: Supports self-service email/password registration (bcrypt cost 12, auto-provisioning an isolated starter project, Proxmox resource pool, and starter VPC) alongside **Authentik OIDC Authorization Code + PKCE (`S256`)** SSO. Super Admins can toggle each method live in Platform Settings or via `.env`.
 - **Tenant-Isolated WebSocket Console Relay**: `/api/v1/vms/{id}/vncws` enforces 5 security gates (valid signed session, CSWSH Origin check, tenant RBAC, single-use 45s ticket bound to user/session/VM, and live Proxmox pool verification) and performs Proxmox's DES VNCAuth handshake server-side — browsers never see `PVEAPIToken` or `PVEVNC` tickets.
 - **AI Copilot Chatbot (`ethanncyb/proxmox-mcp-server` Submodule)**: Built-in **Stratos Copilot** slide-over drawer integrated with [`integrations/proxmox-mcp-server`](integrations/proxmox-mcp-server) (`161` read / `295` operator / `374` admin tools over Streamable HTTP with `DELETE /mcp` session cleanup and `PROXMOX_PROTECTED_VMIDS` guards). Returns live MCP responses with strict tenant isolation, RBAC enforcement, audit logging, and single-use confirmation cards for destructive actions.
-- **Turnkey Proxmox Host Installer & Zero-Ops DB**: Install natively on any Proxmox VE 8/9 host via [`deploy/install-on-pve.sh`](deploy/install-on-pve.sh) (systemd services + verified TLS via `/etc/pve/pve-root-ca.pem`) or run via Docker Compose with embedded **SQLite (WAL mode)**.
+- **Turnkey Proxmox Host & LXC Installers & Zero-Ops DB**: Install in an isolated unprivileged Debian 13 LXC container via [`deploy/lxc-stratos-cloud.sh`](deploy/lxc-stratos-cloud.sh), natively on any Proxmox VE 8/9 host via [`deploy/install-on-pve.sh`](deploy/install-on-pve.sh) (systemd services + verified TLS via `pve-root-ca.pem`), or via Docker Compose with embedded **SQLite (WAL mode)**.
 - **Security Hardened**: Same-origin CORS default (`ALLOWED_ORIGIN` allowlist), `HttpOnly` `SameSite=Lax` signed cookies, anti-SVG-XSS logo validation, security response headers (`nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`), HTTP timeouts, and graceful shutdown.
 
 ---
 
 ## Quick Start
+
+### Proxmox VE LXC One-Liner (Recommended — Community-Scripts Style)
+
+Run directly on a Proxmox VE 8/9 host as `root` to create an isolated, unprivileged Debian 13 LXC container running Stratos Cloud + the internal Proxmox MCP Server with verified TLS:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/ethanncyb/stratos-cloud/main/deploy/lxc-stratos-cloud.sh)"
+```
+
+Update anytime from inside the container (`update-stratos`) or from the Proxmox host:
+
+```bash
+bash deploy/lxc-stratos-cloud.sh --update <CTID>
+```
 
 ### Bare-Metal Proxmox VE 8/9 Host (Turnkey Installer)
 
@@ -67,7 +81,7 @@ Demo mode provides 4 one-click personas (`Super Admin`, `Project Admin`, `Operat
 
 ## Status & Production Roadmap
 
-- **Ready Today**: Complete multi-tenant UI, RBAC & quota enforcement, SQLite persistence, Super Admin branding & auth toggles, Light/Dark themes, **Hybrid Signup + Local Login + Authentik OIDC PKCE/JWKS SSO**, **live Proxmox VE 8/9 sync** (`clusters`, `nodes`, `storage`, `templates`, `ISOs`, `bridges`, `SDN`, `VMs`, `snapshots`, `backups`, `RRD`, `guest-agent IPs`, `UPID task logs`), **bulk template cloning & bulk removal**, **multi-NIC add/edit/remove & per-NIC VLAN tagging (`0`–`4094`)**, **live `@novnc/novnc` framebuffer over server-side RFB VNCAuth WebSocket relay**, **live 374-tool `proxmox-mcp-server` Copilot integration**, and **`deploy/install-on-pve.sh`** turnkey Proxmox VE installer.
+- **Ready Today**: Complete multi-tenant UI, RBAC & quota enforcement, SQLite persistence, Super Admin branding & auth toggles, Light/Dark themes, **Hybrid Signup + Local Login + Authentik OIDC PKCE/JWKS SSO**, **live Proxmox VE 8/9 sync** (`clusters`, `nodes`, `storage`, `templates`, `ISOs`, `bridges`, `SDN`, `VMs`, `snapshots`, `backups`, `RRD`, `guest-agent IPs`, `UPID task logs`), **bulk template cloning & bulk removal**, **multi-NIC add/edit/remove & per-NIC VLAN tagging (`0`–`4094`)**, configurable `PROXMOX_DEFAULT_SUBNET`, **live `@novnc/novnc` framebuffer over server-side RFB VNCAuth WebSocket relay**, **live 374-tool `proxmox-mcp-server` Copilot integration**, and turnkey installers ([`deploy/lxc-stratos-cloud.sh`](deploy/lxc-stratos-cloud.sh) & [`deploy/install-on-pve.sh`](deploy/install-on-pve.sh)).
 - **Planned Next (Scale / HA)**: Move sessions from memory to DB/Redis for multi-replica HA, wire live `CreateNetwork`/`CreateFirewallRule` to Proxmox SDN/firewall APIs, add a runtime `pgx` PostgreSQL driver, and add UI CRUD for editing/deleting tenants & cluster endpoints. See [`AGENTS.md`](AGENTS.md#5-known-limitations--next-engineering-milestones) for details.
 
 ---
@@ -76,7 +90,7 @@ Demo mode provides 4 one-click personas (`Super Admin`, `Project Admin`, `Operat
 
 | Document | Audience | Purpose |
 |---|---|---|
-| **[SETUP.md](SETUP.md)** | Users / Operators | Step-by-step Docker, Proxmox VE, Authentik SSO, Nginx WebSocket & backup guide |
+| **[SETUP.md](SETUP.md)** | Users / Operators | Step-by-step LXC, bare-metal, Docker, Proxmox VE, Authentik SSO, Nginx WebSocket & backup guide |
 | **[AGENTS.md](AGENTS.md)** | AI Agents & Maintainers | Architecture map, commands, security invariants, testing checklist & roadmap |
 | **[docs/PROXMOX_CONTROL_RESEARCH.md](docs/PROXMOX_CONTROL_RESEARCH.md)** | Architects / Ops | Research comparing REST API v2, Go SDKs (`go-proxmox` vs `Telmate`), host agents, PVE 9 changes |
 | **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** | Architects | Evaluation of existing GitHub Proxmox projects & design decisions |

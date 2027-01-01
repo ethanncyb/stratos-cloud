@@ -129,6 +129,10 @@ if [[ ! -f "${REPO_DIR}/.env" || "${FORCE_ENV}" == true ]]; then
   BKP_STORAGE="$(pvesh get /nodes/"$(hostname -s)"/storage --output-format json | jq -r '[.[] | select(.active==1 and (.content|contains("backup")) and .storage!="local")][0].storage // [.[] | select(.active==1 and (.content|contains("backup")))][0].storage // "local"')"
   DEF_BRIDGE="$(pvesh get /nodes/"$(hostname -s)"/network --output-format json | jq -r '[.[] | select(.type=="bridge")][0].iface // "vmbr0"')"
   HOST_IP="$(ip -4 -o addr show "${DEF_BRIDGE}" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n 1 || hostname -I | awk '{print $1}')"
+  DEF_SUBNET="10.10.0.0/24"
+  if [[ "${HOST_IP}" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
+    DEF_SUBNET="${BASH_REMATCH[1]}.0/24"
+  fi
   PROTECTED_VMIDS=""
   if [[ "${PROTECT_EXISTING}" == true ]]; then
     PROTECTED_VMIDS="$(qm list | awk 'NR>1 {print $1}' | paste -sd, - || true)"
@@ -166,6 +170,7 @@ PROXMOX_CLUSTER_NAME=${CLUSTER_NAME}
 PROXMOX_DEFAULT_STORAGE=${DEF_STORAGE}
 PROXMOX_BACKUP_STORAGE=${BKP_STORAGE}
 PROXMOX_DEFAULT_BRIDGE=${DEF_BRIDGE}
+PROXMOX_DEFAULT_SUBNET=${DEF_SUBNET}
 PROXMOX_PROTECTED_VMIDS=${PROTECTED_VMIDS}
 
 # Authentication (set AUTH_MODE=oidc and AUTHENTIK_* vars for SSO)

@@ -4,9 +4,13 @@ Stratos Cloud **never requires `root@pam` credentials**. Follow the principle of
 
 ## Quick Automated Setup
 
-Run the turnkey installer directly on a Proxmox VE node (installs runtimes, runs `pve-bootstrap.sh`, builds backend/frontend/MCP venv, creates `.env`, and enables systemd services):
+Run either turnkey installer directly on a Proxmox VE node (installs runtimes, runs `pve-bootstrap.sh`, builds backend/frontend/MCP venv, creates `.env` with `PROXMOX_DEFAULT_SUBNET`, and enables systemd services):
 
 ```bash
+# Option A: Isolated unprivileged Debian 13 LXC container
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/ethanncyb/stratos-cloud/main/deploy/lxc-stratos-cloud.sh)"
+
+# Option B: Bare-metal Proxmox VE host
 sudo bash deploy/install-on-pve.sh pool-prod-core pool-eng-platform pool-analytics-stage
 ```
 
@@ -93,6 +97,7 @@ PROXMOX_TLS_SKIP_VERIFY=false
 PROXMOX_DEFAULT_STORAGE=fast-nvme
 PROXMOX_BACKUP_STORAGE=hdd-ext4-5tb
 PROXMOX_DEFAULT_BRIDGE=vmbr0
+PROXMOX_DEFAULT_SUBNET=10.10.0.0/24
 ```
 
 Open **Administration → Hypervisor Clusters → Audit Token ACL** to execute `GET /api2/json/access/permissions` live and confirm all **13/13** checks report `OK`.

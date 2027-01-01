@@ -28,6 +28,7 @@ type Config struct {
 	ProxmoxDefaultStorage string
 	ProxmoxBackupStorage  string
 	ProxmoxDefaultBridge  string
+	ProxmoxDefaultSubnet  string
 
 	// Authentik OIDC & local auth configuration
 	AuthMode               string // "demo" or "oidc"
@@ -73,6 +74,37 @@ func envBool(key string, fallback bool) bool {
 	return b
 }
 
+// subnetPrefix normalizes an IPv4 CIDR (e.g. "10.10.0.0/24"), host IP
+// (e.g. "10.10.0.10"), or 3-octet prefix (e.g. "10.10.0") into a /24 prefix.
+func subnetPrefix(raw, fallback string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return fallback
+	}
+	if idx := strings.IndexByte(s, '/'); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) != 3 && len(parts) != 4 {
+		return fallback
+	}
+	for _, p := range parts {
+		if len(p) == 0 {
+			return fallback
+		}
+		for i := 0; i < len(p); i++ {
+			if p[i] < '0' || p[i] > '9' {
+				return fallback
+			}
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 || n > 255 {
+			return fallback
+		}
+	}
+	return strings.Join(parts[:3], ".")
+}
+
 func randomHex(n int) string {
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {
@@ -113,6 +145,7 @@ func LoadConfig() Config {
 		ProxmoxDefaultStorage:  envOr("PROXMOX_DEFAULT_STORAGE", ""),
 		ProxmoxBackupStorage:   envOr("PROXMOX_BACKUP_STORAGE", ""),
 		ProxmoxDefaultBridge:   envOr("PROXMOX_DEFAULT_BRIDGE", "vmbr0"),
+		ProxmoxDefaultSubnet:   subnetPrefix(envOr("PROXMOX_DEFAULT_SUBNET", "10.10.0"), "10.10.0"),
 		AuthMode:               authMode,
 		AuthAllowDemoFallback:  envBool("AUTH_ALLOW_DEMO_FALLBACK", true),
 		AuthAllowLocalLogin:    envBool("AUTH_ALLOW_LOCAL_LOGIN", true),

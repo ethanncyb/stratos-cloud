@@ -53,15 +53,21 @@ Proxmox VE 9 replaced the broad `VM.Monitor` privilege with granular guest-agent
 | Reachability / version | `/version` | `GET` |
 | Token ACL audit | `/access/permissions` | `GET` |
 | Next free VMID | `/cluster/nextid` | `GET` |
-| Pool membership verification | `/pools/{pool}` | `GET` |
+| Pool creation / membership verification | `/pools` & `/pools/{pool}` | `POST` / `GET` |
 | List cluster guests | `/cluster/resources?type=vm` | `GET` |
+| Node storage pools, content & volume delete | `/nodes/{node}/storage[/{storage}/content[/{volid}]]` | `GET` / `DELETE` |
+| Node bridges & SDN zones/VNets | `/nodes/{node}/network`, `/cluster/sdn/zones`, `/cluster/sdn/vnets` | `GET` |
 | Create VM | `/nodes/{node}/qemu` | `POST` |
 | Clone VM | `/nodes/{node}/qemu/{vmid}/clone` | `POST` |
 | Migrate VM | `/nodes/{node}/qemu/{vmid}/migrate` | `POST` |
 | Delete VM | `/nodes/{node}/qemu/{vmid}` | `DELETE` |
 | Update hardware / Cloud-Init / ISO / NIC | `/nodes/{node}/qemu/{vmid}/config` | `POST` |
+| Resize disk | `/nodes/{node}/qemu/{vmid}/resize` | `PUT` |
+| Regenerate Cloud-Init drive | `/nodes/{node}/qemu/{vmid}/cloudinit` | `PUT` |
+| Send console key (`Ctrl+Alt+Del`, etc.) | `/nodes/{node}/qemu/{vmid}/sendkey` | `PUT` |
+| VM RRD telemetry & guest-agent NICs | `/nodes/{node}/qemu/{vmid}/rrddata` & `agent/network-get-interfaces` | `GET` |
 | Power actions (`start`/`shutdown`/`stop`/`reboot`/`reset`/`suspend`/`resume`) | `/nodes/{node}/qemu/{vmid}/status/{action}` | `POST` |
-| Snapshots (create / rollback / delete) | `/nodes/{node}/qemu/{vmid}/snapshot[/{snap}/rollback]` | `POST` / `DELETE` |
+| Snapshots (list / create / rollback / delete) | `/nodes/{node}/qemu/{vmid}/snapshot[/{snap}/rollback]` | `GET` / `POST` / `DELETE` |
 | Backups (`vzdump` / restore) | `/nodes/{node}/vzdump` & `/nodes/{node}/qemu` (`archive`) | `POST` |
 | Console ticket + WebSocket | `/nodes/{node}/qemu/{vmid}/vncproxy` & `vncwebsocket` | `POST` / `WSS` |
-| Task UPID status polling | `/nodes/{node}/tasks/{upid}/status` | `GET` |
+| Node tasks, UPID status & log tail | `/nodes/{node}/tasks[/{upid}/status\|log]` | `GET` |

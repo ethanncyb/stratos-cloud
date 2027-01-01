@@ -40,3 +40,16 @@ AUTHENTIK_SUPERADMIN_GROUP=cloud-superadmins
 ```
 
 You can copy a ready-to-import **Authentik Blueprint YAML** directly inside the console under **Administration → Identity Provider (SSO)**.
+
+## 4. Hybrid Mode (Local Login & Self-Service Signup)
+
+Alongside Authentik SSO, Stratos Cloud supports local email/password accounts stored in the SQLite `users` table (`bcrypt` cost 12):
+
+```env
+AUTH_ALLOW_LOCAL_LOGIN=true
+AUTH_ALLOW_SIGNUP=true
+```
+
+- Self-service signup automatically creates an isolated starter project, a matching Proxmox resource pool (in live mode), and a starter VPC.
+- Super Admins can toggle local login, signup, and demo fallback live under **Administration → Platform Settings**.
+- Set both to `false` (along with `AUTH_ALLOW_DEMO_FALLBACK=false` and `AUTH_MODE=oidc`) to enforce Authentik SSO only.

@@ -332,7 +332,7 @@ func (s *Server) handleBulkCreateVMs(w http.ResponseWriter, r *http.Request, ses
 		return
 	}
 
-	vnet, bridge, cidrPrefix := s.cfg.ProxmoxDefaultBridge, s.cfg.ProxmoxDefaultBridge, "10.10.0"
+	vnet, bridge, cidrPrefix := s.cfg.ProxmoxDefaultBridge, s.cfg.ProxmoxDefaultBridge, subnetPrefix(s.cfg.ProxmoxDefaultSubnet, "10.10.0")
 	for _, n := range s.store.data.Networks {
 		if n.ID == req.NetworkID && (n.TenantID == tenant.ID || strings.HasPrefix(n.ID, "bridge-") || strings.HasPrefix(n.ID, "sdn-")) {
 			vnet = n.VNet
@@ -341,9 +341,8 @@ func (s *Server) handleBulkCreateVMs(w http.ResponseWriter, r *http.Request, ses
 			} else if n.VLANTag > 0 {
 				bridge = fmt.Sprintf("vmbr%d", n.VLANTag)
 			}
-			parts := strings.Split(n.Gateway, ".")
-			if len(parts) == 4 {
-				cidrPrefix = strings.Join(parts[:3], ".")
+			if p := subnetPrefix(n.Gateway, ""); p != "" {
+				cidrPrefix = p
 			}
 			break
 		}

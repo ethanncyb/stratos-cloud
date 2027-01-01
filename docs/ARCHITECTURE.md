@@ -25,3 +25,6 @@
    - Same-origin CORS by default (`ALLOWED_ORIGIN` allowlist), `HttpOnly` `SameSite=Lax` signed session cookies (`stratos_session`), strict raster-only logo upload validation (blocks SVG XSS), security response headers (`nosniff`, `X-Frame-Options: DENY`), HTTP timeouts, and graceful shutdown.
 5. **Dual Theme Design System**:
    - Obsidian dark mode (SpaceX Mission Control–inspired) + crisp daylight light mode, persisted in `localStorage` with zero-dependency Vanilla CSS custom properties.
+6. **Tenant-Isolated Console Relay & AI Copilot**:
+   - Embedded `@novnc/novnc` client connects to `/api/v1/vms/{id}/vncws`, which enforces 5 security gates and completes Proxmox's RFB VNCAuth handshake server-side.
+   - Optional live AI Copilot connects to the [`integrations/proxmox-mcp-server`](../integrations/proxmox-mcp-server) submodule over Streamable HTTP with per-role bearer tokens, `PROXMOX_PROTECTED_VMIDS` guards, and single-use confirmation tokens for destructive actions.

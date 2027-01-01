@@ -24,7 +24,7 @@ This file is the single source of truth for any AI coding agent or engineer taki
 │   ├── auth.go            # Authentik OIDC (PKCE S256), JWKS RS256/ES256 verification, bcrypt hashing, signed cookies
 │   ├── chatbot.go         # Multi-tenant MCP Streamable HTTP client (with DELETE /mcp cleanup), live result parsing, confirm store
 │   ├── chatbot_test.go    # Tests: chat RBAC, cross-tenant denial, single-use confirm tokens, mock MCP HTTP/SSE
-│   ├── config.go          # Env-driven config loader (CA bundle, default/backup storage, bridge, auth, MCP)
+│   ├── config.go          # Env-driven config loader (CA bundle, default/backup storage, bridge, default subnet, auth, MCP)
 │   ├── console_relay.go   # 5-gate tenant-isolated WS noVNC relay + server-side RFB VNCAuth DES handshake
 │   ├── live_sync.go       # Live Proxmox VE 8/9 cluster/node/storage/template/ISO/bridge/VM/snapshot/backup/RRD/task sync
 │   ├── main.go            # HTTP router, security/CORS middleware, hybrid auth, RBAC, quotas, live Proxmox wiring
@@ -38,8 +38,9 @@ This file is the single source of truth for any AI coding agent or engineer taki
 ├── db/
 │   └── schema.sql         # Reference SQL schema compatible with SQLite WAL and PostgreSQL 16+
 ├── deploy/
-│   ├── install-on-pve.sh  # Idempotent turnkey Proxmox VE 8/9 installer (systemd + live MCP + verified TLS)
-│   └── pve-bootstrap.sh   # Idempotent one-shot Proxmox VE least-privilege roles/token/pools bootstrap
+│   ├── install-on-pve.sh      # Idempotent turnkey bare-metal Proxmox VE 8/9 installer (systemd + live MCP + verified TLS)
+│   ├── lxc-stratos-cloud.sh   # Community-scripts-style unprivileged Debian 13 LXC installer & updater (update-stratos)
+│   └── pve-bootstrap.sh       # Idempotent one-shot Proxmox VE least-privilege roles/token/pools bootstrap
 ├── integrations/
 │   └── proxmox-mcp-server/ # Git submodule: ethanncyb/proxmox-mcp-server (374-tool Proxmox MCP server)
 ├── docs/
@@ -56,6 +57,7 @@ This file is the single source of truth for any AI coding agent or engineer taki
 │   │   ├── api.ts                # Typed REST client (credentials: include, X-Tenant-Id header)
 │   │   ├── types.ts              # Frontend TS domain interfaces (keep in sync with backend/models.go)
 │   │   ├── main.tsx              # Entry point wrapped in ErrorBoundary
+│   │   ├── novnc.d.ts            # TypeScript declarations for @novnc/novnc
 │   │   ├── App.tsx               # Shell, topbar, tenant switcher, theme toggle, polling race guard, Cmd+K, Tasks drawer
 │   │   ├── styles/
 │   │   │   ├── tokens.css        # Complete Dark ([data-theme='dark']) and Light ([data-theme='light']) CSS variables
@@ -69,6 +71,7 @@ This file is the single source of truth for any AI coding agent or engineer taki
 │   │       ├── LaunchWizardView.tsx  # Create VM wizard with live quota validation
 │   │       ├── VMDetailView.tsx      # Full PVE control page (screen preview, noVNC/serial, Ctrl+Alt+Del, clone, migrate, hardware, Cloud-Init, snapshots, backups, network, metrics, UPID tasks)
 │   │       ├── NetworkViews.tsx      # Images, Snapshots, VPC Networks, Firewall Rules, SSH Keys
+│   │       ├── NoVNCViewer.tsx       # Embedded @novnc/novnc RFB framebuffer client
 │   │       ├── PlatformViews.tsx     # Projects & Quotas, Identity Provider (SSO), Hypervisor Clusters, Audit Logs
 │   │       ├── ChatBotPanel.tsx      # Stratos Copilot slide-over drawer (MCP tool pills, confirm cards, NLP/LLM)
 │   │       └── SettingsView.tsx      # Super Admin logo upload (raster-only) & branding editor + live preview
@@ -142,8 +145,8 @@ Preserve these invariants on every future change:
 ## 5. Known Limitations & Next Engineering Milestones
 
 Completed in this cycle:
-- ✅ **Proxmox control research & turnkey host installer**: [`docs/PROXMOX_CONTROL_RESEARCH.md`](docs/PROXMOX_CONTROL_RESEARCH.md), [`deploy/pve-bootstrap.sh`](deploy/pve-bootstrap.sh) (5 least-privilege roles including `SDN.Use`, `VM.Backup`, `CloudTemplateUser`), and [`deploy/install-on-pve.sh`](deploy/install-on-pve.sh).
-- ✅ **Live Proxmox VE 8/9 sync & full lifecycle wiring**: `live_sync.go` (zero mock data in live mode), `CreateVM` (template clone + async post-clone config/resize/start), `CloneVM`, `MigrateVM`, `DeleteVM`, `BulkCreateVMs`, `BulkDeleteVMs`, `AddVMNIC`/`DeleteVMNIC`/per-NIC VLAN tagging (`0`–`4094`), `UpdateHardware` (CPU/RAM/ISO/extra disk/notes), `UpdateCloudInit`, `SendConsoleKey`, `CreateSnapshot`/`RollbackSnapshot`/`DeleteSnapshot`, `CreateBackup`/`RestoreBackup`/`DeleteBackup`, `GetTaskStatus`/`GetTaskLog`, and 13-check `AuditTokenPermissions`.
+- ✅ **Proxmox control research & turnkey installers**: [`docs/PROXMOX_CONTROL_RESEARCH.md`](docs/PROXMOX_CONTROL_RESEARCH.md), [`deploy/pve-bootstrap.sh`](deploy/pve-bootstrap.sh) (5 least-privilege roles including `SDN.Use`, `VM.Backup`, `CloudTemplateUser`), [`deploy/install-on-pve.sh`](deploy/install-on-pve.sh), and [`deploy/lxc-stratos-cloud.sh`](deploy/lxc-stratos-cloud.sh) (unprivileged Debian 13 LXC installer + `update-stratos`).
+- ✅ **Live Proxmox VE 8/9 sync & full lifecycle wiring**: `live_sync.go` (zero mock data in live mode), configurable `PROXMOX_DEFAULT_SUBNET` (accepts CIDR, host IP, or `/24` prefix), `CreateVM` (template clone + async post-clone config/resize/start), `CloneVM`, `MigrateVM`, `DeleteVM`, `BulkCreateVMs`, `BulkDeleteVMs`, `AddVMNIC`/`DeleteVMNIC`/per-NIC VLAN tagging (`0`–`4094`), `UpdateHardware` (CPU/RAM/ISO/extra disk/notes), `UpdateCloudInit`, `SendConsoleKey`, `CreateSnapshot`/`RollbackSnapshot`/`DeleteSnapshot`, `CreateBackup`/`RestoreBackup`/`DeleteBackup`, `GetTaskStatus`/`GetTaskLog`, and 13-check `AuditTokenPermissions`.
 - ✅ **Embedded `@novnc/novnc` + server-side RFB VNCAuth**: `/api/v1/vms/{id}/vncws` with 5-gate verification and server-side DES VNCAuth handshake so browsers never see `PVEAPIToken` or `PVEVNC` tickets.
 - ✅ **Live `proxmox-mcp-server` integration**: `DELETE /mcp` session cleanup, real live JSON result parsing, `PROXMOX_PROTECTED_VMIDS`, and per-role verification (`161` read / `295` operator / `374` admin tools).
 - ✅ **Frontend code-splitting**: Split into `index`, `novnc`, and `recharts` chunks in `vite.config.ts`.

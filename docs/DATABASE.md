@@ -19,6 +19,7 @@
 ```mermaid
 erDiagram
     platform_settings ||--|| meta_kv : config
+    users }o--|| tenants : default_tenant
     tenants ||--o{ vms : owns
     tenants ||--o{ vpc_networks : owns
     tenants ||--o{ firewall_rules : owns
@@ -29,10 +30,12 @@ erDiagram
 ```
 
 ## Key Tables (`db/schema.sql`)
-- `platform_settings` — Super Admin white-label config (logo data URL/HTTPS URL, title, subtitle, login headline, maintenance banner).
+- `platform_settings` — Super Admin white-label config (logo data URL/HTTPS URL, title, subtitle, login headline, maintenance banner, and live auth/signup toggles).
+- `users` — Local user accounts (bcrypt cost 12 password hashes, role, default tenant) for self-service signup and local login.
 - `tenants` — Project/org definitions, Proxmox pool mapping (`proxmox_pool`), Authentik SSO group (`authentik_group`), quotas, members.
 - `clusters` — Registered Proxmox VE clusters, nodes, storage pools, and token ACL audit results.
 - `vms` — Cached/managed QEMU virtual machines with disks, NICs, snapshots, backups, Cloud-Init, hardware config, and RRD telemetry.
 - `vpc_networks`, `firewall_rules`, `ssh_keys`, `os_images` — Project-scoped networking, security, and template catalog.
 - `tasks` — Proxmox UPID task execution history and logs.
 - `audit_logs` — Immutable event history across all projects.
+- `meta_kv` — Internal key/value state (e.g. next VMID sequence counter).

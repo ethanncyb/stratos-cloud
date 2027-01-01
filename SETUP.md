@@ -15,7 +15,21 @@ This guide covers deploying **Stratos Cloud** (a multi-tenant AWS/GCP/OCI-style 
 
 ## 2. Quick Start Options
 
-### Option A: Turnkey Bare-Metal Install on Proxmox VE 8/9 (Recommended)
+### Option A: Unprivileged LXC Container One-Liner (Recommended — Community-Scripts Style)
+
+Run directly on a Proxmox VE 8/9 node as `root`:
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/ethanncyb/stratos-cloud/main/deploy/lxc-stratos-cloud.sh)"
+```
+
+This downloads the Debian 13 template, creates an unprivileged LXC container, installs Go/Node 22/`uv`, builds Stratos Cloud + `proxmox-mcp-server`, bootstraps a least-privilege `privsep=1` token (copying `/etc/pve/pve-root-ca.pem` into the container for verified TLS), protects existing VMIDs in `PROXMOX_PROTECTED_VMIDS`, and starts both systemd services.
+
+- Update from inside the container: `update-stratos`
+- Update from the Proxmox host: `bash deploy/lxc-stratos-cloud.sh --update <CTID>`
+- Non-interactive flags: `--update`, `--ctid`, `--hostname`, `--cores`, `--memory`, `--disk`, `--storage`, `--template-storage`, `--bridge`, `--ip`, `--gw`, `--port`, `--mcp-port`, `--repo`, `--branch`, `--local-src`, `--pools`, `--token-name`, `--token-secret`, `--no-protect-existing`, `-y` (`--yes`), `-h` (`--help`)
+
+### Option B: Turnkey Bare-Metal Install on Proxmox VE 8/9
 
 Run directly on a Proxmox VE node as `root`:
 
@@ -34,7 +48,7 @@ curl http://127.0.0.1:8080/api/v1/health
 curl http://127.0.0.1:8811/healthz
 ```
 
-### Option B: Docker Compose
+### Option C: Docker Compose
 
 ```bash
 # 1. Copy environment template
@@ -116,6 +130,9 @@ PROXMOX_TLS_SKIP_VERIFY=false
 PROXMOX_DEFAULT_STORAGE=fast-nvme
 PROXMOX_BACKUP_STORAGE=hdd-ext4-5tb
 PROXMOX_DEFAULT_BRIDGE=vmbr0
+# Default IPv4 subnet for VM IP assignment when no network gateway is set
+# Accepts CIDR (10.10.0.0/24), host IP (10.10.0.1), or 3-octet prefix (10.10.0)
+PROXMOX_DEFAULT_SUBNET=10.10.0.0/24
 ```
 
 ---
@@ -202,7 +219,7 @@ server {
 
 Stratos Cloud includes [`ethanncyb/proxmox-mcp-server`](https://github.com/ethanncyb/proxmox-mcp-server) as a git submodule at `integrations/proxmox-mcp-server` (clone with `git clone --recurse-submodules`, or run `git submodule update --init --recursive`).
 
-Out of the box, **Stratos Copilot** works with **zero external services or API keys** using its built-in tenant-scoped NLP command router. To connect the live 374-tool MCP Streamable HTTP server (configured automatically by `deploy/install-on-pve.sh` on bare-metal Proxmox hosts, or via Docker Compose):
+Out of the box, **Stratos Copilot** works with **zero external services or API keys** using its built-in tenant-scoped NLP command router. To connect the live 374-tool MCP Streamable HTTP server (configured automatically by `deploy/lxc-stratos-cloud.sh` and `deploy/install-on-pve.sh`, or via Docker Compose):
 
 ```bash
 # 1. Generate 3 distinct per-role tokens (>= 16 chars each) in .env
