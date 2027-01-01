@@ -342,3 +342,26 @@ type UsageSummary struct {
 	RunningVMs int `json:"runningVMs"`
 	VPCs       int `json:"vpcs"`
 }
+
+// SetupEnvConfig persists non-secret environment defaults entered during first-time setup.
+// Secrets (PROXMOX_TOKEN_SECRET, SESSION_SECRET, MCP tokens) are never stored here or returned.
+type SetupEnvConfig struct {
+	ClusterName          string `json:"clusterName"`
+	DefaultRegion        string `json:"defaultRegion"`
+	DefaultStorage       string `json:"defaultStorage"`
+	BackupStorage        string `json:"backupStorage"`
+	DefaultBridge        string `json:"defaultBridge"`
+	DefaultSubnet        string `json:"defaultSubnet"`
+	AuthentikIssuer      string `json:"authentikIssuer"`
+	AuthentikClientID    string `json:"authentikClientId"`
+	AuthentikRedirectURI string `json:"authentikRedirectUri"`
+	AuthentikGroupsClaim string `json:"authentikGroupsClaim"`
+	SuperAdminGroup      string `json:"superAdminGroup"`
+}
+
+type SetupTenantSummary struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	ProxmoxPool string `json:"proxmoxPool"`
+	Region      string `json:"region"`
+}

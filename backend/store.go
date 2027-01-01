@@ -171,6 +171,28 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+func (s *Store) GetMetaKV(key string) (string, bool) {
+	if s.db == nil {
+		return "", false
+	}
+	var val string
+	if err := s.db.QueryRow("SELECT value FROM meta_kv WHERE key = ?", key).Scan(&val); err != nil {
+		return "", false
+	}
+	return val, true
+}
+
+func (s *Store) SetMetaKV(key, value string) error {
+	if s.db == nil {
+		return nil
+	}
+	_, err := s.db.Exec(
+		"INSERT INTO meta_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+		key, value,
+	)
+	return err
+}
+
 func hasSQLiteColumn(db *sql.DB, table, column string) bool {
 	rows, err := db.Query("PRAGMA table_info(" + table + ")")
 	if err != nil {

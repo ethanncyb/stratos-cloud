@@ -6,6 +6,8 @@ import { BrandLogo } from './Icons'
 interface LoginViewProps {
   health: {
     database?: string
+    setupRequired?: boolean
+    hasAdminAccount?: boolean
     proxmoxMode: string
     authMode: string
     authAllowDemoFallback: boolean
@@ -19,6 +21,7 @@ interface LoginViewProps {
   branding: PlatformSettings
   theme: 'dark' | 'light'
   onToggleTheme: () => void
+  onOpenSetup?: () => void
   onDemoLogin: (persona: string) => Promise<void>
   onLocalLogin: (email: string, password: string) => Promise<void>
   onSignup: (payload: { name: string; email: string; password: string; projectName: string }) => Promise<void>
@@ -60,6 +63,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
   branding,
   theme,
   onToggleTheme,
+  onOpenSetup,
   onDemoLogin,
   onLocalLogin,
   onSignup,
@@ -184,6 +188,38 @@ export const LoginView: React.FC<LoginViewProps> = ({
               ? 'New accounts automatically receive an isolated starter project and private VPC.'
               : branding.platformSubtitle || 'Sign in with your account or Authentik SSO to manage assigned cloud resources.'}
           </p>
+
+          {health?.setupRequired && onOpenSetup && (
+            <div
+              className="sso-info-card"
+              style={{
+                marginTop: 0,
+                marginBottom: 14,
+                borderColor: 'rgba(245, 158, 11, 0.5)',
+                background: 'rgba(245, 158, 11, 0.08)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ color: '#fbbf24', fontWeight: 600, fontSize: 12 }}>
+                First-time setup not completed yet
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                No administrator account has been configured. Run the guided setup wizard to create
+                your Super Admin account and confirm environment defaults.
+              </div>
+              <button
+                id="btn-open-first-time-setup"
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ alignSelf: 'flex-start' }}
+                onClick={onOpenSetup}
+              >
+                <ShieldCheck size={13} /> Run First-Time Setup
+              </button>
+            </div>
+          )}
 
           {authentikEnabled && (
             <button

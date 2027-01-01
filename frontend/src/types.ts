@@ -430,3 +430,60 @@ export interface ChatResponse {
   assistantMode?: string
   timestamp: string
 }
+
+export interface SetupEnvConfig {
+  clusterName: string
+  defaultRegion: string
+  defaultStorage: string
+  backupStorage: string
+  defaultBridge: string
+  defaultSubnet: string
+  authentikIssuer: string
+  authentikClientId: string
+  authentikRedirectUri: string
+  authentikGroupsClaim: string
+  superAdminGroup: string
+}
+
+export interface SetupStatus {
+  setupRequired: boolean
+  hasAdminAccount: boolean
+  setupCompletedAt: string
+  proxmoxMode: string
+  proxmoxUrl: string
+  proxmoxTokenId: string
+  proxmoxTlsVerify: boolean
+  mcpEnabled: boolean
+  mcpServerUrl: string
+  authMode: string
+  environment: SetupEnvConfig
+  settings: PlatformSettings
+  tenants: Array<{ id: string; name: string; proxmoxPool: string; region: string }>
+  detectedStorages: string[]
+  detectedBackups: string[]
+  detectedBridges: string[]
+}
+
+export interface SetupCompletePayload {
+  adminName: string
+  adminEmail: string
+  adminPassword: string
+  platformTitle: string
+  platformSubtitle: string
+  primaryDomain: string
+  supportEmail: string
+  sessionTimeoutHours: number
+  clusterName: string
+  defaultStorage: string
+  backupStorage: string
+  defaultBridge: string
+  defaultSubnet: string
+  allowLocalLogin: boolean
+  allowLocalSignup: boolean
+  authentikEnabled: boolean
+  authentikIssuer: string
+  authentikClientId: string
+  authentikRedirectUri: string
+  authentikGroupsClaim: string
+  superAdminGroup: string
+}

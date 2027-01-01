@@ -5,6 +5,8 @@ import type {
   FirewallRule,
   LocalUser,
   PlatformSettings,
+  SetupCompletePayload,
+  SetupStatus,
   SSHKey,
   Tenant,
   TokenAudit,
@@ -46,6 +48,8 @@ export const api = {
       status: string
       database: string
       authenticated: boolean
+      setupRequired?: boolean
+      hasAdminAccount?: boolean
       proxmoxMode: string
       authMode: string
       authAllowDemoFallback: boolean
@@ -61,6 +65,14 @@ export const api = {
     }>('/api/v1/health'),
 
   publicSettings: () => req<PlatformSettings>('/api/v1/settings/public'),
+
+  setupStatus: () => req<SetupStatus>('/api/v1/setup/status'),
+
+  completeSetup: (payload: SetupCompletePayload) =>
+    req<{ user: UserSession; setupCompletedAt: string; settings: PlatformSettings }>('/api/v1/setup/complete', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   updateSettings: (payload: PlatformSettings) =>
     req<PlatformSettings>('/api/v1/settings', {

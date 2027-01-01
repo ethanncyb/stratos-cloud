@@ -257,6 +257,7 @@ func (s *Server) checkQuotaLocked(tenantID string, addVMs, addVCPU, addMemGiB, a
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.store.mu.RLock()
 	st := s.store.data.Settings
+	hasAdmin := s.hasSuperAdminLocked()
 	s.store.mu.RUnlock()
 	sess := s.auth.GetSessionFromRequest(r)
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -264,6 +265,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"service":               "stratos-cloud-api",
 		"database":              "sqlite-wal",
 		"authenticated":         sess != nil,
+		"setupRequired":         !hasAdmin,
+		"hasAdminAccount":       hasAdmin,
 		"proxmoxMode":           s.cfg.ProxmoxMode,
 		"authMode":              s.cfg.AuthMode,
 		"authAllowDemoFallback": s.cfg.AuthAllowDemoFallback,
@@ -2455,6 +2458,8 @@ func (s *Server) handleAuditCluster(w http.ResponseWriter, r *http.Request, sess
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	mux.HandleFunc("GET /api/v1/setup/status", s.handleSetupStatus)
+	mux.HandleFunc("POST /api/v1/setup/complete", s.handleSetupComplete)
 	mux.HandleFunc("GET /api/v1/settings/public", s.handlePublicSettings)
 	mux.HandleFunc("GET /api/v1/settings", s.requireAuth(s.handleGetSettings))
 	mux.HandleFunc("PUT /api/v1/settings", s.requireAuth(s.handleUpdateSettings))
@@ -2532,6 +2537,7 @@ func main() {
 	mcp := NewMCPClient(cfg)
 	chatConfirm := NewChatConfirmStore()
 	srv := &Server{cfg: cfg, store: store, auth: auth, pve: pve, relay: relay, mcp: mcp, chatConfirm: chatConfirm}
+	srv.loadSavedSetupEnv()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

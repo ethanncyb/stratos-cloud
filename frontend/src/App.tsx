@@ -30,6 +30,7 @@ import { api, formatRelativeTime } from './api'
 import type { BootstrapPayload, PlatformSettings, RouteId } from './types'
 import { BrandLogo, StatusBadge } from './components/Icons'
 import { LoginView } from './components/LoginView'
+import { SetupWizardView } from './components/SetupWizardView'
 import { OverviewView } from './components/OverviewView'
 import { InstancesView } from './components/InstancesView'
 import { VMDetailView } from './components/VMDetailView'
@@ -112,6 +113,8 @@ export default function App() {
   const [cmdQuery, setCmdQuery] = useState('')
   const [tasksOpen, setTasksOpen] = useState(false)
   const [chatOpen, setChatOpen] = useState(false)
+  const [showSetupWizard, setShowSetupWizard] = useState(false)
+  const [setupSkipped, setSetupSkipped] = useState(false)
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('stratos-theme')
@@ -162,6 +165,9 @@ export default function App() {
           await loadBootstrap()
         } else {
           setData(null)
+          if (h.setupRequired) {
+            setShowSetupWizard(true)
+          }
         }
       } catch {
         setData(null)
@@ -210,6 +216,34 @@ export default function App() {
     )
   }
 
+  if (showSetupWizard && health?.setupRequired) {
+    return (
+      <SetupWizardView
+        branding={branding}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onSkip={() => {
+          setSetupSkipped(true)
+          setShowSetupWizard(false)
+        }}
+        onCompleted={async (nextSettings) => {
+          setBranding(nextSettings)
+          setShowSetupWizard(false)
+          setSetupSkipped(false)
+          try {
+            const h = await api.health()
+            setHealth(h)
+          } catch {
+            setHealth((prev) => (prev ? { ...prev, setupRequired: false, hasAdminAccount: true } : prev))
+          }
+          await loadBootstrap()
+          setRoute('overview')
+          toast(`Setup complete — welcome to ${nextSettings.platformTitle}`)
+        }}
+      />
+    )
+  }
+
   if (!data) {
     return (
       <LoginView
@@ -217,6 +251,10 @@ export default function App() {
         branding={branding}
         theme={theme}
         onToggleTheme={toggleTheme}
+        onOpenSetup={() => {
+          setSetupSkipped(false)
+          setShowSetupWizard(true)
+        }}
         onDemoLogin={async (persona) => {
           await api.demoLogin(persona)
           await loadBootstrap()
@@ -320,6 +358,17 @@ export default function App() {
         </div>
 
         <div className="topbar-right">
+          {health?.setupRequired && (
+            <button
+              id="btn-topbar-setup"
+              className="btn btn-sm"
+              style={{ borderColor: 'rgba(245, 158, 11, 0.5)', color: '#fbbf24' }}
+              title="No administrator account configured yet — open guided first-time setup"
+              onClick={() => setShowSetupWizard(true)}
+            >
+              <Shield size={12} /> {setupSkipped ? 'Finish Setup' : 'First-Time Setup'}
+            </button>
+          )}
           <span className="tag" style={{ color: data.authConfig.proxmoxMode === 'live' ? '#4ade80' : '#7dd3fc' }}>
             {data.authConfig.proxmoxMode === 'live' ? 'PVE LIVE' : 'SIM MODE'}
           </span>
