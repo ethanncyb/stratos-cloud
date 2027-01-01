@@ -148,6 +148,10 @@ push_source_into_ct() {
     "
   else
     pct exec "${ctid}" -- bash -euo pipefail -c "
+      if ! command -v git >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update -qq && apt-get install -y -qq git ca-certificates
+      fi
       if [[ '${mode}' == 'fresh' || ! -d '${OPT_DIR}/.git' ]]; then
         rm -rf '${OPT_DIR}.new'
         git clone --recurse-submodules --branch '${BRANCH}' '${REPO_URL}' '${OPT_DIR}.new'
